@@ -7,6 +7,7 @@ use crate::config::{
     VirtualHost,
 };
 use crate::http::fs_path::{caseless_eq, caseless_prefix_len, CASELESS};
+use crate::http::proxy::{UpstreamAddr, UpstreamId};
 use crate::http::realip::RealIpResolver;
 use crate::http::upstream::hash::HashRing;
 use crate::net::cidr::IpMatcher;
@@ -295,7 +296,7 @@ pub struct CompiledConfig {
     pub real_ip: RealIpResolver,
     vhosts: Vec<CompiledVHost>,
     rings: crate::fasthash::FastMap<String, HashRing>,
-    target_headers: crate::fasthash::FastMap<String, Vec<Option<HeaderValue>>>,
+    target_addrs: crate::fasthash::FastMap<String, Vec<Option<UpstreamAddr>>>,
     pub server_header: HeaderValue,
     pub buffers_body_for_vars: bool,
 }
@@ -355,14 +356,18 @@ impl CompiledConfig {
             .filter(|(_, u)| u.algorithm == LoadBalanceAlgorithm::ConsistentHash)
             .map(|(name, u)| (name.clone(), HashRing::build(u)))
             .collect();
-        let target_headers = config
+        let target_addrs = config
             .upstreams
             .iter()
             .map(|(name, u)| {
                 let values = u
                     .targets
                     .iter()
-                    .map(|t| HeaderValue::from_str(&t.url).ok())
+                    .map(|t| {
+                        let target = HeaderValue::from_str(&t.url).ok()?;
+                        let pool = name.clone();
+                        Some(UpstreamAddr(Arc::new(UpstreamId { pool, target })))
+                    })
                     .collect();
                 (name.clone(), values)
             })
@@ -380,7 +385,7 @@ impl CompiledConfig {
             real_ip,
             vhosts,
             rings,
-            target_headers,
+            target_addrs,
             server_header,
             buffers_body_for_vars,
         }
@@ -393,8 +398,8 @@ impl CompiledConfig {
             .is_some_and(|r| r.plain_proxy)
     }
 
-    pub fn target_header(&self, upstream: &str, index: usize) -> Option<&HeaderValue> {
-        self.target_headers.get(upstream)?.get(index)?.as_ref()
+    pub fn target_addr(&self, upstream: &str, index: usize) -> Option<&UpstreamAddr> {
+        self.target_addrs.get(upstream)?.get(index)?.as_ref()
     }
 
     pub fn hash_ring(&self, upstream: &str) -> Option<&HashRing> {

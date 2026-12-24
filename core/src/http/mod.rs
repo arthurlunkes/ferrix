@@ -55,7 +55,7 @@ use limit_conn::ConnLimiter;
 use limit_req::{RateLimitDecision, RateLimiter};
 use matcher::CompiledConfig;
 use proxy::scheme_str;
-pub use proxy::{upstream_addr, UpstreamAddr};
+pub use proxy::{upstream_addr, UpstreamAddr, UpstreamId};
 use realip::RealIpResolver;
 use static_files::{StaticFileServer, StaticRequest};
 use upstream::balancer::UpstreamPoolManager;
@@ -281,22 +281,33 @@ impl ProxyEngine {
             )
                 .into_response(),
             Some(m) => {
-                let vhost = &compiled.config.vhosts[m.vhost_index];
+                // Only the index is kept across the awaits: it adds to every request's size.
+                let index = m.vhost_index;
                 let resp = self
                     .serve_vhost(
                         compiled,
-                        m.vhost_index,
-                        vhost,
+                        index,
+                        &compiled.config.vhosts[index],
                         is_tls,
                         client_ip,
                         req,
                         is_ws,
                     )
                     .await;
+                let vhost = &compiled.config.vhosts[index];
                 let resp =
                     absolutize_redirect(resp, &compiled.config.http, vhost, &host_header, is_tls);
                 let resp = Box::pin(filters::error_page::apply(vhost, resp)).await;
-                filters::default_pages::apply(resp, compiled.config.http.server_tokens)
+                let resp = filters::default_pages::apply(resp, compiled.config.http.server_tokens);
+                if metrics_on {
+                    self.metrics.record_labels(
+                        &vhost.id,
+                        resp.extensions().get::<UpstreamAddr>().map(|u| &*u.0),
+                        resp.status().as_u16(),
+                        start_time.elapsed(),
+                    );
+                }
+                resp
             }
             None if compiled.config.http.default_page => {
                 default_page::render(compiled.config.http.server_tokens)
