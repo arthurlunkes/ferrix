@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 #[cfg(feature = "admin")]
@@ -119,6 +120,160 @@ fn spawn_workers(
             Err(e) => error!("Failed to bind Proxy listener to {}: {}", addr, e),
         }
     });
+}
+
+/// The workers bind with SO_REUSEPORT, which would quietly share the port with another
+/// Ferrix. This bind doesn't, so it fails when anything else is listening.
+fn check_port_is_free(addr: SocketAddr) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&addr.into())
+    }
+    #[cfg(not(unix))]
+    std::net::TcpListener::bind(addr).map(drop)
+}
+
+fn port_hint(e: &std::io::Error, port: u16) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied if cfg!(windows) => "\n  Windows reserves this port \
+             (`netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved \
+             ranges) or another program holds it exclusively."
+            .into(),
+        std::io::ErrorKind::PermissionDenied => format!(
+            "\n  Ports below 1024 need privileges. Either run as root, allow the \
+             binary once with `sudo setcap cap_net_bind_service=+ep {}`, or use a \
+             higher port (http.listen / listen_port, e.g. 8080).",
+            std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "$(which ferrix)".into())
+        ),
+        std::io::ErrorKind::AddrInUse => {
+            let command = if cfg!(windows) {
+                format!("netstat -ano | findstr :{port}")
+            } else if cfg!(target_os = "macos") {
+                format!("sudo lsof -nP -iTCP:{port} -sTCP:LISTEN")
+            } else {
+                format!("sudo ss -ltnp 'sport = :{port}'")
+            };
+            format!(
+                "\n  Another program (nginx, Apache, another Ferrix?) is using it: \
+                 `{command}` shows which."
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// What the running server is asked to do.
+enum Request {
+    Stop(&'static str),
+    Reload,
+}
+
+#[cfg(unix)]
+struct Control {
+    hup: tokio::signal::unix::Signal,
+    term: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Control {
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self {
+            hup: signal(SignalKind::hangup())?,
+            term: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn next(&mut self) -> Request {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => Request::Stop("Ctrl+C"),
+            _ = self.term.recv() => Request::Stop("SIGTERM"),
+            _ = self.hup.recv() => Request::Reload,
+        }
+    }
+}
+
+#[cfg(windows)]
+struct Control {
+    signals: Option<tokio::sync::mpsc::UnboundedReceiver<ferrix::os::windows::Signal>>,
+    close: tokio::signal::windows::CtrlClose,
+    shutdown: tokio::signal::windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+impl Control {
+    fn new() -> std::io::Result<Self> {
+        let signals = ferrix::os::windows::listen()
+            .map_err(|e| warn!("`ferrix stop` and `ferrix reload` won't reach this server: {e}"))
+            .ok();
+        Ok(Self {
+            signals,
+            close: tokio::signal::windows::ctrl_close()?,
+            shutdown: tokio::signal::windows::ctrl_shutdown()?,
+        })
+    }
+
+    async fn next(&mut self) -> Request {
+        use ferrix::os::windows::Signal;
+        let signals = &mut self.signals;
+        let signal = async {
+            match signals {
+                Some(rx) => rx.recv().await,
+                None => None,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => Request::Stop("Ctrl+C"),
+            _ = self.close.recv() => Request::Stop("console closed"),
+            _ = self.shutdown.recv() => Request::Stop("system shutdown"),
+            Some(s) = signal => match s {
+                Signal::Stop => Request::Stop("ferrix stop"),
+                Signal::Reload => Request::Reload,
+            },
+        }
+    }
+}
+
+fn reload_config(store: &ConfigStore, path: &Path) {
+    info!(
+        "Reload requested: reading configuration from {}",
+        path.display()
+    );
+    let new_cfg = match FerrixConfig::load_or_create(path) {
+        Ok(ConfigLoad::Loaded(c)) | Ok(ConfigLoad::Created { config: c, .. }) => c,
+        Err(e) => return warn!("Error reloading configuration: {}", e),
+    };
+    if !validate(&new_cfg).is_valid() {
+        return warn!("New configuration has validation errors; keeping current config.");
+    }
+    let listeners = |c: &FerrixConfig| {
+        let mut ports: Vec<u16> = c.vhosts.iter().map(|v| v.listen_port).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        (
+            c.http.listen.clone(),
+            c.http.protocols.clone(),
+            ports,
+            c.http.worker_threads,
+            c.admin.listen.clone(),
+            (
+                c.http.http2.clone(),
+                c.http.http3.clone(),
+                c.http.proxy_protocol,
+            ),
+        )
+    };
+    let needs_restart = listeners(&store.config()) != listeners(&new_cfg);
+    store.apply(new_cfg);
+    info!("✔ Configuration reloaded successfully!");
+    if needs_restart {
+        warn!("Listen addresses, ports, protocols or worker threads changed: they only take effect after a restart (`systemctl restart ferrix` or `ferrix restart`).");
+    }
 }
 
 fn spawn_plain_listener(addr: SocketAddr, engine: Arc<ProxyEngine>, workers: usize) {
@@ -394,17 +549,26 @@ fn read_pid(pid_file: &Path) -> Option<u32> {
     }
 }
 
-fn is_pid_alive(_pid: u32) -> bool {
-    #[cfg(unix)]
-    let pid = _pid;
+fn is_pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        let found = unsafe { libc::kill(pid as i32, 0) } == 0;
+        found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        false
+        ferrix::os::windows::is_running(pid)
     }
+}
+
+/// How long `ferrix stop` waits: the server's own `shutdown_timeout_ms` for requests in
+/// flight, plus a margin for the process to exit.
+fn stop_timeout(config: &Path) -> Duration {
+    let drain = FerrixConfig::load(config)
+        .unwrap_or_default()
+        .http
+        .shutdown_timeout_ms;
+    Duration::from_millis(drain) + Duration::from_secs(3)
 }
 
 fn run_test(config_path: &Path) -> Result<(), String> {
@@ -551,21 +715,38 @@ fn handle_start(args: &Args) -> Result<(), String> {
             });
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x8;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        ferrix::os::windows::keep_stdio_private();
+    }
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn background process: {}", e))?;
     let pid = child.id();
     std::fs::write(&pid_file, pid.to_string())
         .map_err(|e| format!("Failed to write PID file: {}", e))?;
 
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    if !is_pid_alive(pid) {
-        let _ = std::fs::remove_file(&pid_file);
-        return Err(format!(
-            "Process exited immediately after starting. Check {}",
-            log_path
-        ));
+    // On Windows the server answers `is_pid_alive` once it's listening; elsewhere there is
+    // no such signal, so give it a moment to fail.
+    let started = Instant::now();
+    let settle = Duration::from_millis(if cfg!(windows) { 10_000 } else { 500 });
+    while started.elapsed() < settle {
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = std::fs::remove_file(&pid_file);
+            return Err(format!(
+                "Process exited immediately after starting. Check {}",
+                log_path
+            ));
+        }
+        if cfg!(windows) && is_pid_alive(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     println!("✔ Ferrix successfully started in background (PID: {})", pid);
@@ -593,23 +774,41 @@ fn handle_stop(args: &Args) -> Result<(), String> {
         ));
     }
 
+    let timeout = stop_timeout(&args.config);
     #[cfg(unix)]
     {
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
+        if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
+            return Err(format!(
+                "Cannot stop Ferrix (PID: {}): {}",
+                pid,
+                std::io::Error::last_os_error()
+            ));
         }
-
-        for _ in 0..30 {
-            if !is_pid_alive(pid) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        let deadline = Instant::now() + timeout;
+        while is_pid_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
         }
-
         if is_pid_alive(pid) {
             unsafe {
                 libc::kill(pid as i32, libc::SIGKILL);
             }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use ferrix::os::windows::{signal, Process, Signal};
+        let denied = |e: std::io::Error| {
+            format!(
+                "Cannot stop Ferrix (PID: {}): {} Use a terminal running as administrator, \
+                 or as the account that started it.",
+                pid, e
+            )
+        };
+        let process = Process::open(pid).map_err(denied)?;
+        signal(pid, Signal::Stop).map_err(denied)?;
+        if !process.wait(timeout) {
+            process.terminate().map_err(denied)?;
+            process.wait(Duration::from_secs(5));
         }
     }
 
@@ -644,16 +843,20 @@ fn handle_reload(args: &Args) -> Result<(), String> {
             Err("Failed to send signal to process.".into())
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        Err("Signal reload not supported on this platform.".into())
+        ferrix::os::windows::signal(pid, ferrix::os::windows::Signal::Reload)
+            .map_err(|e| format!("Cannot reload Ferrix (PID: {}): {}", pid, e))?;
+        println!("✔ Reload signal sent to Ferrix (PID: {}).", pid);
+        println!("  Configuration reloaded without dropping active connections.");
+        Ok(())
     }
 }
 
 fn handle_restart(args: &Args) -> Result<(), String> {
     println!("Restarting Ferrix...");
     let _ = handle_stop(args);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(300));
     handle_start(args)
 }
 
@@ -727,7 +930,6 @@ async fn handle_signal(signal: &str, args: &Args) -> Result<(), String> {
 
 async fn run_server(args: Args) -> Result<(), String> {
     let config_path = args.config.to_string_lossy().to_string();
-    let _config_path_buf = args.config.clone();
 
     info!("Starting Ferrix v{}", env!("CARGO_PKG_VERSION"));
     info!("Loading configuration from: {}", config_path);
@@ -838,29 +1040,17 @@ async fn run_server(args: Args) -> Result<(), String> {
         tokio::spawn(async {})
     };
 
-    #[cfg(unix)]
     for plan in &port_plan {
         let addr: SocketAddr = format!("{}:{}", proxy_host, plan.port)
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], plan.port)));
-        if let Err(e) = bind_reuseport(addr) {
-            let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                format!(
-                    "\n  Ports below 1024 need privileges. Either run as root, allow the \
-                     binary once with `sudo setcap cap_net_bind_service=+ep {}`, or use a \
-                     higher port (http.listen / listen_port, e.g. 8080).",
-                    std::env::current_exe()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|_| "$(which ferrix)".into())
-                )
-            } else if e.kind() == std::io::ErrorKind::AddrInUse {
-                "\n  Another program (nginx, Apache, another Ferrix?) is using it: \
-                 `sudo ss -ltnp 'sport = :PORT'` shows which."
-                    .replace("PORT", &plan.port.to_string())
-            } else {
-                String::new()
-            };
-            return Err(format!("cannot listen on {}: {}{}", addr, e, hint));
+        if let Err(e) = check_port_is_free(addr) {
+            return Err(format!(
+                "cannot listen on {}: {}{}",
+                addr,
+                e,
+                port_hint(&e, plan.port)
+            ));
         }
     }
 
@@ -925,66 +1115,19 @@ async fn run_server(args: Args) -> Result<(), String> {
     ferrix::os::trim_allocator();
     ferrix::os::release_startup_pages();
 
-    #[cfg(unix)]
-    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        .map_err(|e| format!("Failed to configure SIGHUP listener: {}", e))?;
-
-    #[cfg(unix)]
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|e| format!("Failed to configure SIGTERM listener: {}", e))?;
-
-    loop {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                println!("\n🛑 Gracefully shutting down Ferrix... Goodbye!");
-                info!("Shutdown signal received (Ctrl+C), gracefully exiting Ferrix...");
-                break;
-            }
-            _ = sigterm.recv() => {
-                info!("Shutdown signal received (SIGTERM), gracefully exiting Ferrix...");
-                break;
-            }
-            _ = sighup.recv() => {
-                info!("SIGHUP received: reloading configuration from {}", config_path);
-                match FerrixConfig::load_or_create(&_config_path_buf) {
-                    Ok(ConfigLoad::Loaded(new_cfg)) | Ok(ConfigLoad::Created { config: new_cfg, .. }) => {
-                        let report = validate(&new_cfg);
-                        if report.is_valid() {
-                            let old = store.config();
-                            let listeners = |c: &FerrixConfig| {
-                                let mut ports: Vec<u16> = c.vhosts.iter().map(|v| v.listen_port).collect();
-                                ports.sort_unstable();
-                                ports.dedup();
-                                (c.http.listen.clone(), c.http.protocols.clone(), ports, c.http.worker_threads, c.admin.listen.clone(), (c.http.http2.clone(), c.http.http3.clone(), c.http.proxy_protocol))
-                            };
-                            let needs_restart = listeners(&old) != listeners(&new_cfg);
-                            store.apply(new_cfg);
-                            info!("✔ Configuration reloaded successfully!");
-                            if needs_restart {
-                                warn!("Listen addresses, ports, protocols or worker threads changed: they only take effect after a restart (`systemctl restart ferrix` or `ferrix restart`).");
-                            }
-                        } else {
-                            warn!("New configuration has validation errors; keeping current config.");
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Error reloading configuration: {}", e);
-                    }
-                }
-            }
+    let mut control =
+        Control::new().map_err(|e| format!("Failed to listen for shutdown signals: {}", e))?;
+    let reason = loop {
+        match control.next().await {
+            Request::Stop(reason) => break reason,
+            Request::Reload => reload_config(&store, &args.config),
         }
-
-        #[cfg(not(unix))]
-        {
-            tokio::signal::ctrl_c()
-                .await
-                .map_err(|e| format!("failed to wait for shutdown signal: {}", e))?;
-            println!("\n🛑 Gracefully shutting down Ferrix... Goodbye!");
-            info!("Shutdown signal received, gracefully exiting Ferrix...");
-            break;
-        }
-    }
+    };
+    println!("\n🛑 Gracefully shutting down Ferrix... Goodbye!");
+    info!(
+        "Shutdown requested ({}), gracefully exiting Ferrix...",
+        reason
+    );
 
     let wait = store.config().http.shutdown_timeout_ms;
     if wait > 0 {

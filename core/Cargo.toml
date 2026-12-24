@@ -5,7 +5,6 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 description = "High-performance standalone Nginx clone in Rust (Proxy Engine & Control Plane)"
@@ -26,7 +25,6 @@ tracing = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 mime_guess = "2.0"
 futures-util = "0.3"
-tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 regex-lite = "0.1"
 uuid = { version = "1.10", features = ["v4", "fast-rng", "serde"] }
@@ -34,7 +32,6 @@ base64 = "0.22"
 tokio-tungstenite = "0.29"
 url = "2.5"
 ipnet = { version = "2.10", features = ["serde"] }
-libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 rustls-pemfile = "2"
 rustls = { version = "0.23", features = ["ring"] }
@@ -59,6 +56,12 @@ sha1 = { version = "0.10", optional = true }
 sha-crypt = { version = "0.5", default-features = false, features = ["simple"], optional = true }
 pkcs8 = { version = "0.10", features = ["encryption", "pem", "std"], optional = true }
 ring = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Threading"] }
 
 # Optional modules, like nginx's `--with-*` build options. All are on by default; a
 # minimal build (`cargo build --release --no-default-features`) leaves them out and

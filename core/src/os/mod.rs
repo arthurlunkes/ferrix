@@ -1,5 +1,8 @@
 use crate::config::CpuAffinity;
 
+#[cfg(windows)]
+pub mod windows;
+
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
 pub fn set_nofile_limit(wanted: u64) -> Result<u64, String> {

@@ -10,7 +10,6 @@ edition = "2021"
 authors = ["Arthur Lunkes"]
 license = "Apache-2.0"
 repository = "https://github.com/arthurlunkes/ferrix"
-homepage = "https://arthurlunkes.github.io/ferrix"
 documentation = "https://arthurlunkes.github.io/ferrix"
 readme = "README.md"
 
