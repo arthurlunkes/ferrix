@@ -421,24 +421,34 @@ fn set_dashboard_cookie(resp: &mut Response, token: &str) {
     }
 }
 
+const DASHBOARD_CSP: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; \
+    connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; \
+    form-action 'self'";
+
 fn protect_dashboard_response(resp: &mut Response, mode: AdminAuthMode) {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(DASHBOARD_CSP),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     if mode == AdminAuthMode::None {
         return;
     }
-    let headers = resp.headers_mut();
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
     headers.append(header::VARY, HeaderValue::from_static("Cookie"));
-    headers.insert(
-        header::HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
-    );
 }
 
 fn unauthorized(mode: AdminAuthMode) -> Response {
@@ -708,6 +718,26 @@ mod tests {
         )
         .await;
         assert_eq!(api.status(), StatusCode::UNAUTHORIZED);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashboard_pages_carry_security_headers_in_every_mode() {
+        let dir = dashboard_dir();
+        for (mode, target) in [
+            (AdminAuthMode::None, "/"),
+            (AdminAuthMode::Token, "/?token=segredo"),
+        ] {
+            let state = admin_state(mode, Some(&dir));
+            let resp = handle(&state, admin_request(Method::GET, target, &[]), peer()).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let h = resp.headers();
+            assert_eq!(h["x-frame-options"], "DENY");
+            assert_eq!(h["x-content-type-options"], "nosniff");
+            assert_eq!(h["referrer-policy"], "no-referrer");
+            let csp = h["content-security-policy"].to_str().unwrap();
+            assert!(csp.contains("frame-ancestors 'none'") && csp.contains("script-src 'self';"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
