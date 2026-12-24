@@ -5,7 +5,11 @@
 The dashboard is a static React build served by Ferrix itself from `admin.dashboard_dir`, on the admin port, so production needs no Node.js or separate web server environments to run the web UI.
 
 Access the dashboard by navigating to:
-👉 **http://localhost:8081** (the `admin.listen` address; `8080` in the Docker "full" image)
+👉 **`http://localhost:8081/?token=<admin token>`** (the `admin.listen` address; `8080` in the Docker "full" image)
+
+The dashboard uses the same authentication as the `/api/*` and `/metrics` endpoints on the admin port. In `token` mode the `token` query parameter is validated once and exchanged for a short-lived `HttpOnly` cookie so the dashboard's scripts and styles load; the dashboard keeps the token for API calls and removes it from the address bar. In `basic` mode the browser prompts for the credentials. In `none` mode (allowed only on a loopback listener) the token is not required.
+
+Every dashboard page is sent with `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Keep the admin port reachable only from trusted networks: bind it to `127.0.0.1`, or put it behind a firewall or VPN. The Docker "full" image listens on `0.0.0.0:8080`, so publish that port only where you need it.
 
 Enable it with:
 
@@ -13,16 +17,11 @@ Enable it with:
 metrics:
   enabled: true
 admin:
+  auth:
+    mode: token
+    token: replace-with-a-long-random-token
   dashboard_dir: /usr/share/ferrix/dashboard   # or frontend/dist in a checkout
 ```
-
-**Security.** The API, metrics and live logs always require the admin credentials. The dashboard's own files are the open-source React build, with no secrets in them:
-
-- `auth.mode: token`: the files are served without credentials, because the page itself shows the login screen that asks for the token.
-- `auth.mode: basic`: the browser asks for the user and password before loading the page.
-
-Every dashboard page is sent with `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. Keep the admin port reachable only from trusted networks: bind it to `127.0.0.1`, or put it behind a firewall or VPN. The Docker "full" image listens on `0.0.0.0:8080`, so publish that port only where you need it.
-
 
 ---
 

@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
-- Admin dashboard: in `basic` auth mode the dashboard files now require the password too; every dashboard page carries `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options` and `Referrer-Policy`. Reported in GHSA-vwj4-jv47-vm3j by EitaPreulaJhol.
+- The dashboard served from `admin.dashboard_dir` now requires the same authentication as `/api` and `/metrics`; unauthenticated requests receive `401`. In token mode, `/?token=<token>` sets a short-lived `HttpOnly` cookie so the dashboard assets load, and the token is removed from the address bar.
+- Every dashboard page carries `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options` and `Referrer-Policy`, in every authentication mode.
 
 ## [0.3.0] - 2026-11-17
 
