@@ -6,6 +6,7 @@ pub mod cache_store;
 pub mod dav;
 pub mod default_page;
 pub mod filters;
+pub mod fs_path;
 #[cfg(feature = "geoip")]
 pub mod geoip;
 #[cfg(feature = "http3")]
@@ -634,11 +635,7 @@ impl ProxyEngine {
             .or(route.static_root.as_deref())
             .unwrap_or("/var/www/html");
         let path = if route.strip_prefix {
-            parts
-                .uri
-                .path()
-                .strip_prefix(&route.path_prefix)
-                .unwrap_or(parts.uri.path())
+            fs_path::strip_route_prefix(parts.uri.path(), &route.path_prefix)
         } else {
             parts.uri.path()
         };
@@ -648,6 +645,11 @@ impl ProxyEngine {
             format!("/{path}")
         };
         let (script, path_info) = upstream::cgi::split_script(&path, cfg.index.as_deref());
+        let script_ok = uri_path::decode(&script)
+            .is_ok_and(|s| fs_path::is_safe(std::path::Path::new(root), s.trim_start_matches('/')));
+        if !script_ok {
+            return (StatusCode::NOT_FOUND, "404 Not Found").into_response();
+        }
         let params = upstream::cgi::build_params(
             &parts,
             root,
@@ -841,8 +843,14 @@ impl ProxyEngine {
                     .get::<Arc<crate::tls::client_cert::ClientCert>>()
                     .cloned(),
             };
+            let route_of = |path: &str| {
+                let path = uri_path::normalize(path).ok()?;
+                let m = compiled.match_route(vhost_index, &path)?;
+                vhost.routes.get(m.route_index)
+            };
+            let root = route_of(ctx.uri.path()).and_then(|r| r.static_root.as_deref());
             let mut phase =
-                vars::run_route_phase(&mut ctx, &vhost.conditions, &[], &vhost.rewrites, None);
+                vars::run_route_phase(&mut ctx, &vhost.conditions, &[], &vhost.rewrites, root);
             for _ in 0..10 {
                 if let vars::Phase::Return {
                     code,
@@ -851,10 +859,9 @@ impl ProxyEngine {
                 {
                     return Err(Box::new(phase_response(code, location_or_body)));
                 }
-                let Some(m) = compiled.match_route(vhost_index, ctx.uri.path()) else {
+                let Some(route) = route_of(ctx.uri.path()) else {
                     break;
                 };
-                let route = &vhost.routes[m.route_index];
                 phase = vars::run_route_phase(
                     &mut ctx,
                     &route.conditions,
@@ -1203,9 +1210,7 @@ impl ProxyEngine {
             {
                 let root_dir = route.static_root.as_deref().unwrap_or("./public");
                 let path = if route.strip_prefix {
-                    req_path
-                        .strip_prefix(&route.path_prefix)
-                        .unwrap_or(&req_path)
+                    fs_path::strip_route_prefix(&req_path, &route.path_prefix)
                 } else {
                     &req_path
                 };
@@ -1232,9 +1237,7 @@ impl ProxyEngine {
             RouteTargetType::StaticFiles => {
                 let root_dir = route.static_root.as_deref().unwrap_or("./public");
                 let file_path = if route.strip_prefix {
-                    req_path
-                        .strip_prefix(&route.path_prefix)
-                        .unwrap_or(&req_path)
+                    fs_path::strip_route_prefix(&req_path, &route.path_prefix)
                 } else {
                     &req_path
                 };
@@ -1826,10 +1829,7 @@ fn phase_response(code: u16, value: String) -> Response {
 
 fn build_target_path(uri: &axum::http::Uri, req_path: &str, route: &RouteRule) -> String {
     let base = if route.strip_prefix {
-        req_path
-            .strip_prefix(&route.path_prefix)
-            .unwrap_or(req_path)
-            .to_string()
+        fs_path::strip_route_prefix(req_path, &route.path_prefix).to_string()
     } else {
         req_path.to_string()
     };
@@ -1906,6 +1906,80 @@ fn limit_response(status: u16, what: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_denied_folder_has_no_other_spelling() {
+        use crate::config::{ConditionConfig, FerrixConfig, RouteRule, RouteTargetType};
+        let dir = std::env::temp_dir().join(format!("ferrix-deny-{}", uuid::Uuid::new_v4()));
+        for d in ["private", "guarded", "sub"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("secret.txt"), "SECRET").unwrap();
+        }
+        let route = |id: &str, prefix: &str| RouteRule {
+            id: id.into(),
+            path_prefix: prefix.into(),
+            target_type: RouteTargetType::StaticFiles,
+            static_root: Some(dir.to_string_lossy().into()),
+            autoindex: true,
+            ..Default::default()
+        };
+        let mut cfg = FerrixConfig::default();
+        cfg.vhosts[0].routes = vec![
+            route("all", "/"),
+            RouteRule {
+                denied_ips: vec!["127.0.0.0/8".into()],
+                ..route("private", "/private")
+            },
+            RouteRule {
+                conditions: vec![ConditionConfig {
+                    condition: "$request_method = GET".into(),
+                    return_code: Some(403),
+                    ..Default::default()
+                }],
+                ..route("guarded", "/guarded")
+            },
+        ];
+        let port = cfg.vhosts[0].listen_port;
+        let engine = ProxyEngine::new(
+            Arc::new(ConfigStore::new(cfg, "t.json")),
+            crate::metrics::MetricsCollector::new(10),
+            Arc::new(HealthChecker::new()),
+        );
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let get = |uri: &'static str| {
+            let req = Request::builder()
+                .uri(uri)
+                .header("host", "x")
+                .body(Body::empty())
+                .unwrap();
+            engine.handle_request(port, false, addr, req)
+        };
+        assert_eq!(get("/sub/secret.txt").await.status(), 200);
+        for uri in [
+            "/private/secret.txt",
+            "/%70rivate/secret.txt",
+            "/sub/../private/secret.txt",
+            "/PRIVATE/secret.txt",
+            "/private%5csecret.txt",
+            "/sub%5c..%5cprivate%5csecret.txt",
+            "/private./secret.txt",
+            "/private%20/secret.txt",
+            "/private::$INDEX_ALLOCATION/secret.txt",
+            "/private%5c",
+            "/guarded/secret.txt",
+            "/%67uarded/secret.txt",
+            "/GUARDED/secret.txt",
+            "/guarded%5csecret.txt",
+        ] {
+            let r = get(uri).await;
+            assert!(
+                r.status() == 403 || r.status() == 404,
+                "{uri}: {}",
+                r.status()
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn static_paths_behave_like_nginx() {

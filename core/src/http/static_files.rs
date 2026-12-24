@@ -12,6 +12,7 @@ use tracing::warn;
 
 use crate::config::{CompressionAlgorithm, CompressionConfig, StaticCacheConfig};
 use crate::http::filters::compress;
+use crate::http::fs_path;
 
 const REVALIDATE_AFTER: Duration = Duration::from_secs(1);
 
@@ -213,7 +214,7 @@ impl StaticFileServer {
         let loaded = tokio::task::spawn_blocking(move || {
             if !file.is_empty()
                 && !file.ends_with('/')
-                && Path::new(&root).join(file.trim_start_matches('/')).is_dir()
+                && fs_path::join(Path::new(&root), &file).is_some_and(|p| p.is_dir())
             {
                 return Err(StatusCode::MOVED_PERMANENTLY);
             }
@@ -591,24 +592,26 @@ async fn still_same_file(entry: &Arc<CachedFile>) -> bool {
 }
 
 fn resolve_path(base_root: &Path, clean_path: &str, try_files: Option<&str>) -> Option<PathBuf> {
-    let candidate = base_root.join(clean_path);
-    if candidate.is_file() {
-        return Some(candidate);
-    } else if candidate.is_dir() {
-        let index_html = candidate.join("index.html");
-        if index_html.is_file() {
-            return Some(index_html);
+    let candidate = fs_path::join(base_root, clean_path);
+    if let Some(candidate) = &candidate {
+        if candidate.is_file() {
+            return Some(candidate.clone());
+        } else if candidate.is_dir() {
+            let index_html = candidate.join("index.html");
+            if index_html.is_file() {
+                return Some(index_html);
+            }
         }
     }
 
     for token in try_files?.split_whitespace() {
         let p = match token {
-            "$uri" => base_root.join(clean_path),
-            "$uri/" => base_root.join(clean_path).join("index.html"),
+            "$uri" => candidate.clone(),
+            "$uri/" => candidate.as_ref().map(|c| c.join("index.html")),
 
-            other => base_root.join(other.trim_start_matches('/')),
+            other => fs_path::join(base_root, other),
         };
-        if p.is_file() {
+        if let Some(p) = p.filter(|p| p.is_file()) {
             return Some(p);
         }
     }
@@ -676,10 +679,7 @@ pub fn random_index(root_dir: &str, path: &str) -> Option<String> {
         return None;
     }
     let base = PathBuf::from(root_dir).canonicalize().ok()?;
-    let dir = base
-        .join(path.trim_start_matches('/'))
-        .canonicalize()
-        .ok()?;
+    let dir = fs_path::join(&base, path)?.canonicalize().ok()?;
     if !dir.starts_with(&base) {
         return None;
     }
@@ -713,10 +713,7 @@ pub async fn flv(root_dir: &str, path: &str, query: Option<&str>) -> Option<Resp
         return None;
     }
     let base = PathBuf::from(root_dir).canonicalize().ok()?;
-    let file = base
-        .join(path.trim_start_matches('/'))
-        .canonicalize()
-        .ok()?;
+    let file = fs_path::join(&base, path)?.canonicalize().ok()?;
     if !file.starts_with(&base) {
         return None;
     }
@@ -745,6 +742,9 @@ pub async fn flv(root_dir: &str, path: &str, query: Option<&str>) -> Option<Resp
 
 pub fn has_symlink(root_dir: &str, path: &str) -> bool {
     let mut p = PathBuf::from(root_dir);
+    if !fs_path::is_safe(&p, path.trim_start_matches('/')) {
+        return false;
+    }
     for part in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
         p.push(part);
         match std::fs::symlink_metadata(&p) {
@@ -778,10 +778,7 @@ pub fn autoindex(
 ) -> Option<Response<Body>> {
     use crate::config::AutoindexFormat;
     let base_root = PathBuf::from(root_dir).canonicalize().ok()?;
-    let dir = base_root
-        .join(path.trim_start_matches('/'))
-        .canonicalize()
-        .ok()?;
+    let dir = fs_path::join(&base_root, path)?.canonicalize().ok()?;
     if !dir.starts_with(&base_root) || !dir.is_dir() {
         return None;
     }

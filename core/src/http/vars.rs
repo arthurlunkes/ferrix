@@ -296,6 +296,33 @@ impl Ctx<'_> {
             .collect();
     }
 
+    /// File named by the operand of `-f`, `-d` or `-e`. `None` when the part of it that
+    /// comes from the request isn't a path this server would open.
+    fn file_operand(&self, operand: &str, root: Option<&str>) -> Option<std::path::PathBuf> {
+        let operand = unquote(operand)
+            .replace("$request_filename", "$document_root$uri")
+            .replace("$realpath_root", "$document_root");
+        let below_root = |rel: &str| {
+            let rel = if rel.starts_with('/') {
+                super::uri_path::normalize(rel).ok()?
+            } else {
+                rel.into()
+            };
+            super::fs_path::join(std::path::Path::new(root?), &rel)
+        };
+        if let Some(rest) = operand.strip_prefix("$document_root") {
+            return below_root(&self.expand(rest));
+        }
+        if let Some(r) = root {
+            let expanded = self.expand(&operand);
+            return below_root(expanded.strip_prefix(r).unwrap_or(&expanded));
+        }
+        let (fixed, dynamic) = operand.split_at(operand.find('$').unwrap_or(operand.len()));
+        let dynamic = self.expand(dynamic);
+        super::fs_path::is_safe(std::path::Path::new(fixed), dynamic.trim_start_matches('/'))
+            .then(|| format!("{fixed}{dynamic}").into())
+    }
+
     pub fn test(&mut self, cond: &str, root: Option<&str>) -> bool {
         let c = cond.trim();
         let toks: Vec<&str> = split_condition(c);
@@ -306,12 +333,8 @@ impl Ctx<'_> {
             }
             [op, path] if op.ends_with('f') || op.ends_with('d') || op.ends_with('e') => {
                 let neg = op.starts_with('!');
-                let p = self.expand(path);
-                let full = match root {
-                    Some(r) if !p.starts_with(r) => {
-                        format!("{}/{}", r.trim_end_matches('/'), p.trim_start_matches('/'))
-                    }
-                    _ => p,
+                let Some(full) = self.file_operand(path, root) else {
+                    return neg;
                 };
                 let m = std::fs::metadata(&full);
                 let ok = match op.trim_start_matches('!') {
@@ -597,6 +620,34 @@ mod tests {
         assert!(c.test("$arg_x = 1", None));
         assert!(!c.test("$arg_y", None));
         assert!(c.test("$http_user_agent !~* bot", None));
+
+        let root = std::env::temp_dir().join(format!("ferrix-cond-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        std::fs::write(root.join("d/a b.txt"), "x").unwrap();
+        let r = root.to_str();
+        c.uri = "/d/a%20b.txt".parse().unwrap();
+        for yes in [
+            "-f $request_filename",
+            "-f $document_root$uri",
+            "-f $uri",
+            "-e $request_filename",
+            "!-d $request_filename",
+            "-d $document_root/d",
+            "-d $document_root",
+        ] {
+            assert!(c.test(yes, r), "{yes}");
+        }
+        c.uri = "/d/missing.txt".parse().unwrap();
+        assert!(c.test("!-e $request_filename", r));
+        assert!(!c.test("-f $request_filename", r));
+        assert!(!c.test("-f $request_filename", None));
+        c.uri = "/%2e%2e/%2e%2e/etc/passwd".parse().unwrap();
+        assert!(!c.test("-e $request_filename", r));
+        let flag = root.join("d/a b.txt").display().to_string();
+        assert!(c.test(&format!("-f \"{flag}\""), None));
+        let _ = std::fs::remove_dir_all(&root);
+        c.uri = "/old/42?x=1".parse().unwrap();
+        c.test("$request_uri ~ ^/old/(\\d+)", None);
 
         let rw = vec![RewriteRule {
             pattern: "^/old/(.*)$".into(),

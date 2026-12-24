@@ -343,9 +343,7 @@ pub fn upstream_path(route: &RouteRule, path_and_query: &str) -> String {
                 .all(|b| b.is_ascii_alphanumeric() || URI_SAFE.contains(&b))
     };
     if route.strip_prefix && plain(path) {
-        let stripped = path
-            .strip_prefix(route.path_prefix.as_str())
-            .unwrap_or(path);
+        let stripped = super::fs_path::strip_route_prefix(path, &route.path_prefix);
         let mut out = String::with_capacity(path_and_query.len() + 1);
         if !stripped.starts_with('/') {
             out.push('/');
@@ -371,7 +369,7 @@ pub fn upstream_path(route: &RouteRule, path_and_query: &str) -> String {
             reencode_path(&merged)
         });
         let n = normalized.unwrap_or_else(|| path.to_string());
-        let stripped = n.strip_prefix(route.path_prefix.as_str()).unwrap_or(&n);
+        let stripped = super::fs_path::strip_route_prefix(&n, &route.path_prefix);
         if stripped.starts_with('/') {
             stripped.to_string()
         } else {

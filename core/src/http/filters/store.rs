@@ -6,6 +6,9 @@ const MAX_STORED: usize = 64 << 20;
 
 pub fn target(dir: &str, uri_path: &str) -> Option<PathBuf> {
     let decoded = crate::http::uri_path::decode(uri_path).ok()?;
+    if !crate::http::fs_path::is_safe(Path::new(dir), decoded.trim_start_matches('/')) {
+        return None;
+    }
     let mut rel = PathBuf::new();
     for c in Path::new(decoded.trim_start_matches('/')).components() {
         match c {
