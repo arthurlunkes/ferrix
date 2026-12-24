@@ -5,23 +5,23 @@ class Ferrix < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.2.1/ferrix-v0.2.1-aarch64-apple-darwin.tar.gz"
-      sha256 "b9d7a8d1900171ff20603087b2ebb9b4e910ef9b323e5fb6689d43b25eeaa293"
+      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.3.0/ferrix-v0.3.0-aarch64-apple-darwin.tar.gz"
+      sha256 "962d0cc0b0b56260b2e3fef90ead25eec5e9fdf03c150e140c58e12459a4dbc6"
     end
     on_intel do
-      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.2.1/ferrix-v0.2.1-x86_64-apple-darwin.tar.gz"
-      sha256 "75e3d259f5d3fb5a3ac1510122555eafe8ace73fab3da2acbe61c565c9f362f7"
+      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.3.0/ferrix-v0.3.0-x86_64-apple-darwin.tar.gz"
+      sha256 "9cb1c6d7c918935256e0baf2fd20e201838c24211c4c88e3084349eb6515dab4"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.2.1/ferrix-v0.2.1-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "a6ca12792afabf08b62847d846123bbfbb7bc11aebde46653c1d18f55634b42b"
+      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.3.0/ferrix-v0.3.0-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "799cc582b9e45f966ea813e563c2cdc17560314954d8e56663cc8cc8aed9e632"
     end
     on_intel do
-      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.2.1/ferrix-v0.2.1-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "fb867148ec686da501621c098334e254733671ca2f75aeb8ecdee9ce35641bb1"
+      url "https://github.com/arthurlunkes/ferrix/releases/download/v0.3.0/ferrix-v0.3.0-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "9692bf4cc9cce32f900fb40f79f943e34bf78270a70f703572a095bb0fcea691"
     end
   end
 
