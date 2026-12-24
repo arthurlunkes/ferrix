@@ -1,6 +1,14 @@
-use std::collections::hash_map::DefaultHasher;
+//! Chooses the order in which the targets of an upstream are tried. Each algorithm has its
+//! own module, like nginx's `ngx_http_upstream_*_module.c`; `hash.rs` has the consistent one.
+
+mod ip_hash;
+mod least_conn;
+mod least_time;
+mod random;
+mod round_robin;
+mod weighted;
+
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -190,65 +198,34 @@ impl UpstreamPoolManager {
 
         match upstream.algorithm {
             LoadBalanceAlgorithm::RoundRobin => {
-                let idx = self.next_rr_index(&upstream.name, pool.len());
-                pool.rotate_left(idx);
-                pool
+                round_robin::order(&mut pool, |n| self.next_rr_index(&upstream.name, n))
             }
             LoadBalanceAlgorithm::WeightedRoundRobin => {
-                let total: usize = pool.iter().map(|t| t.weight.max(1) as usize).sum();
-                let mut pick = self.next_rr_index(&upstream.name, total);
-                let mut idx = 0;
-                for (i, t) in pool.iter().enumerate() {
-                    let w = t.weight.max(1) as usize;
-                    if pick < w {
-                        idx = i;
-                        break;
-                    }
-                    pick -= w;
-                }
-                let primary = pool.remove(idx);
-                pool.insert(0, primary);
-                pool
+                weighted::order(&mut pool, |n| self.next_rr_index(&upstream.name, n))
             }
             LoadBalanceAlgorithm::LeastConn => {
-                pool.sort_by_cached_key(|t| self.active_conns(&t.url));
-                pool
+                least_conn::order(&mut pool, |t| self.active_conns(&t.url))
             }
             LoadBalanceAlgorithm::LeastTime => {
                 let idx = self.next_rr_index(&upstream.name, pool.len());
-                pool.rotate_left(idx);
-                pool.sort_by_cached_key(|t| {
-                    let lat = self.avg_latency_us(&t.url);
-                    let conns = self.active_conns(&t.url).max(0) + 1;
-                    lat.saturating_mul(conns)
-                });
-                pool
+                least_time::order(&mut pool, idx, |t| {
+                    (self.avg_latency_us(&t.url), self.active_conns(&t.url))
+                })
             }
             LoadBalanceAlgorithm::IpHash | LoadBalanceAlgorithm::ConsistentHash => {
-                let mut hasher = DefaultHasher::new();
-                client_ip.hash(&mut hasher);
-                let idx = (hasher.finish() as usize) % pool.len();
-                pool.rotate_left(idx);
-                pool
+                ip_hash::order(&mut pool, client_ip)
             }
-            LoadBalanceAlgorithm::Random => {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .subsec_nanos() as usize;
-                let idx = nanos % pool.len();
-                pool.rotate_left(idx);
-                pool
-            }
+            LoadBalanceAlgorithm::Random => random::order(&mut pool),
         }
+        pool
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod testing {
     use super::*;
 
-    fn target(url: &str) -> UpstreamTarget {
+    pub(super) fn target(url: &str) -> UpstreamTarget {
         UpstreamTarget {
             url: url.to_string(),
             weight: 1,
@@ -260,7 +237,7 @@ mod tests {
         }
     }
 
-    fn pool(name: &str, targets: Vec<UpstreamTarget>) -> UpstreamConfig {
+    pub(super) fn pool(name: &str, targets: Vec<UpstreamTarget>) -> UpstreamConfig {
         UpstreamConfig {
             name: name.to_string(),
             algorithm: LoadBalanceAlgorithm::RoundRobin,
@@ -274,28 +251,22 @@ mod tests {
         }
     }
 
-    fn manager() -> UpstreamPoolManager {
+    pub(super) fn manager() -> UpstreamPoolManager {
         UpstreamPoolManager::new(Arc::new(HealthChecker::new()))
     }
 
-    fn ip(s: &str) -> IpAddr {
+    pub(super) fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
     }
 
-    fn urls<'a>(targets: &[&'a UpstreamTarget]) -> Vec<&'a str> {
+    pub(super) fn urls<'a>(targets: &[&'a UpstreamTarget]) -> Vec<&'a str> {
         targets.iter().map(|t| t.url.as_str()).collect()
     }
+}
 
-    #[test]
-    fn round_robin_advances_each_call() {
-        let m = manager();
-        let p = pool("p", vec![target("a"), target("b"), target("c")]);
-
-        assert_eq!(m.select_targets(&p, ip("1.1.1.1"))[0].url, "a");
-        assert_eq!(m.select_targets(&p, ip("1.1.1.1"))[0].url, "b");
-        assert_eq!(m.select_targets(&p, ip("1.1.1.1"))[0].url, "c");
-        assert_eq!(m.select_targets(&p, ip("1.1.1.1"))[0].url, "a");
-    }
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
 
     #[test]
     fn every_candidate_is_offered_for_failover() {
@@ -377,99 +348,6 @@ mod tests {
 
         m.inc_conn("unico");
         assert_eq!(urls(&m.select_targets(&p, ip("1.1.1.1"))), vec!["unico"]);
-    }
-
-    #[test]
-    fn least_time_prefers_the_fastest_target() {
-        let m = manager();
-        let mut p = pool("p", vec![target("slow"), target("fast"), target("new")]);
-        p.algorithm = LoadBalanceAlgorithm::LeastTime;
-        m.record_latency("slow", 80.0);
-        m.record_latency("fast", 5.0);
-        assert_eq!(urls(&m.select_targets(&p, ip("1.1.1.1")))[0], "new");
-        m.record_latency("new", 40.0);
-        assert_eq!(
-            urls(&m.select_targets(&p, ip("1.1.1.1"))),
-            vec!["fast", "new", "slow"]
-        );
-        for _ in 0..20 {
-            m.inc_conn("fast");
-        }
-        assert_eq!(urls(&m.select_targets(&p, ip("1.1.1.1")))[0], "new");
-    }
-
-    #[test]
-    fn ip_hash_is_stable_for_the_same_client() {
-        let m = manager();
-        let mut p = pool("p", vec![target("a"), target("b"), target("c")]);
-        p.algorithm = LoadBalanceAlgorithm::IpHash;
-
-        let first = m.select_targets(&p, ip("10.0.0.1"))[0].url.clone();
-        for _ in 0..10 {
-            assert_eq!(m.select_targets(&p, ip("10.0.0.1"))[0].url, first);
-        }
-    }
-
-    #[test]
-    fn ip_hash_separates_different_clients() {
-        let m = manager();
-        let mut p = pool("p", vec![target("a"), target("b"), target("c")]);
-        p.algorithm = LoadBalanceAlgorithm::IpHash;
-
-        let chosen: std::collections::HashSet<String> = (0..40)
-            .map(|i| {
-                m.select_targets(&p, ip(&format!("10.0.0.{}", i)))[0]
-                    .url
-                    .clone()
-            })
-            .collect();
-
-        assert!(chosen.len() > 1, "o hash deveria espalhar entre servidores");
-    }
-
-    #[test]
-    fn least_conn_prefers_the_idle_server() {
-        let m = manager();
-        let mut p = pool("p", vec![target("ocupado"), target("ocioso")]);
-        p.algorithm = LoadBalanceAlgorithm::LeastConn;
-
-        m.inc_conn("ocupado");
-        m.inc_conn("ocupado");
-        assert_eq!(m.select_targets(&p, ip("1.1.1.1"))[0].url, "ocioso");
-    }
-
-    #[test]
-    fn weighted_round_robin_favours_the_heavier_server() {
-        let m = manager();
-        let mut pesado = target("pesado");
-        pesado.weight = 3;
-        let mut p = pool("p", vec![pesado, target("leve")]);
-        p.algorithm = LoadBalanceAlgorithm::WeightedRoundRobin;
-
-        let mut pesado_count = 0;
-        for _ in 0..40 {
-            if m.select_targets(&p, ip("1.1.1.1"))[0].url == "pesado" {
-                pesado_count += 1;
-            }
-        }
-
-        assert!(
-            pesado_count > 22,
-            "esperava predominância do peso 3, veio {}",
-            pesado_count
-        );
-    }
-
-    #[test]
-    fn weighted_still_offers_every_server_for_failover() {
-        let m = manager();
-        let mut pesado = target("pesado");
-        pesado.weight = 5;
-        let mut p = pool("p", vec![pesado, target("leve")]);
-        p.algorithm = LoadBalanceAlgorithm::WeightedRoundRobin;
-
-        let selected = m.select_targets(&p, ip("1.1.1.1"));
-        assert_eq!(selected.len(), 2);
     }
 
     #[test]
