@@ -26,10 +26,10 @@ pub enum RouteMatchReason {
 impl RouteMatchReason {
     pub fn as_str(&self) -> &'static str {
         match self {
-            RouteMatchReason::Exact => "match exato",
-            RouteMatchReason::PrefixPriority => "prefixo prioritário (^~)",
-            RouteMatchReason::Regex => "expressão regular",
-            RouteMatchReason::LongestPrefix => "prefixo mais longo",
+            RouteMatchReason::Exact => "exact match",
+            RouteMatchReason::PrefixPriority => "priority prefix (^~)",
+            RouteMatchReason::Regex => "regular expression",
+            RouteMatchReason::LongestPrefix => "longest prefix",
         }
     }
 }
@@ -54,12 +54,12 @@ pub enum VHostMatchReason {
 impl VHostMatchReason {
     pub fn as_str(&self) -> &'static str {
         match self {
-            VHostMatchReason::Exact => "nome exato",
-            VHostMatchReason::WildcardPrefix => "curinga *.dominio",
-            VHostMatchReason::WildcardSuffix => "curinga nome.*",
-            VHostMatchReason::Regex => "expressão regular",
-            VHostMatchReason::CatchAll => "curinga total",
-            VHostMatchReason::Fallback => "fallback para o primeiro host",
+            VHostMatchReason::Exact => "exact name",
+            VHostMatchReason::WildcardPrefix => "wildcard *.domain",
+            VHostMatchReason::WildcardSuffix => "wildcard name.*",
+            VHostMatchReason::Regex => "regular expression",
+            VHostMatchReason::CatchAll => "catch-all wildcard",
+            VHostMatchReason::Fallback => "fallback to the first host",
         }
     }
 }

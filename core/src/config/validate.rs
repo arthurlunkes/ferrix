@@ -60,7 +60,7 @@ impl ValidationReport {
 
     pub fn summary(&self) -> String {
         if self.issues.is_empty() {
-            return "configuração válida".to_string();
+            return "valid configuration".to_string();
         }
         self.issues
             .iter()
@@ -82,25 +82,26 @@ fn validate_protocols(cfg: &FerrixConfig, report: &mut ValidationReport) {
     if !http.serves(Http1) && !(http.serves(Http2) && cfg!(feature = "http2")) {
         report.error(
             "http.protocols",
-            "habilite http1 ou http2 (o http3 é anunciado por uma conexão TCP com um deles)",
+            "enable http1 or http2 (http3 is announced over a TCP connection \
+             using one of them)",
         );
     }
     if http.serves(Http2) && !cfg!(feature = "http2") {
         report.warn(
             "http.protocols",
-            "este binário foi compilado sem a feature `http2`; o http2 será ignorado",
+            "this binary was built without the `http2` feature; http2 will be ignored",
         );
     }
     if http.serves(Http3) {
         if !cfg!(feature = "http3") {
             report.warn(
                 "http.protocols",
-                "este binário foi compilado sem a feature `http3`; o http3 será ignorado",
+                "this binary was built without the `http3` feature; http3 will be ignored",
             );
         } else if cfg.vhosts.iter().all(|v| v.tls.is_none()) {
             report.warn(
                 "http.protocols",
-                "http3 só funciona em portas com TLS, e nenhum virtual host tem TLS",
+                "http3 only works on TLS ports, and no virtual host has TLS",
             );
         }
     }
@@ -124,7 +125,7 @@ pub fn validate(cfg: &FerrixConfig) -> ValidationReport {
     if cfg.vhosts.is_empty() {
         report.error(
             "vhosts",
-            "a configuração precisa de ao menos um virtual host",
+            "the configuration needs at least one virtual host",
         );
     }
 
@@ -133,18 +134,18 @@ pub fn validate(cfg: &FerrixConfig) -> ValidationReport {
         let base = format!("vhosts[{}]", i);
 
         if vhost.id.trim().is_empty() {
-            report.error(format!("{}.id", base), "o id não pode ser vazio");
+            report.error(format!("{}.id", base), "the id can't be empty");
         } else if !seen_vhost_ids.insert(&vhost.id) {
             report.error(
                 format!("{}.id", base),
-                format!("id de virtual host duplicado: '{}'", vhost.id),
+                format!("duplicate virtual host id: '{}'", vhost.id),
             );
         }
 
         if vhost.server_names.is_empty() {
             report.warn(
                 format!("{}.server_names", base),
-                "sem server_names, este host só é alcançado como fallback",
+                "without server_names, this host is only reached as a fallback",
             );
         }
 
@@ -166,22 +167,24 @@ pub fn validate(cfg: &FerrixConfig) -> ValidationReport {
             {
                 report.error(
                     format!("{}.tls.client_ca", base),
-                    "verify_client precisa de client_ca (o CA que assina os certificados dos clientes)",
+                    "verify_client needs client_ca (the CA that signs the \
+                     client certificates)",
                 );
             }
             if tls.acme && !cfg!(feature = "acme") {
                 report.error(
                     format!("{}.tls.acme", base),
-                    "este binário foi compilado sem a feature `acme`; use cert_path/key_path \
-                     ou compile com `--features acme`"
+                    "this binary was built without the `acme` feature; use \
+                     cert_path/key_path or build with `--features acme`"
                         .to_string(),
                 );
             } else if tls.acme {
                 if crate::tls::acme::domains_for(vhost).is_empty() {
                     report.error(
                         format!("{}.tls.acme", base),
-                        "ACME precisa de pelo menos um server_name com domínio exato \
-                         (curingas e regex não podem ser validados por HTTP-01)"
+                        "ACME needs at least one server_name with an exact \
+                         domain (wildcards and regexes can't be validated over \
+                         HTTP-01)"
                             .to_string(),
                     );
                 }
@@ -190,7 +193,7 @@ pub fn validate(cfg: &FerrixConfig) -> ValidationReport {
                     if !Path::new(path).is_file() {
                         report.warn(
                             format!("{}.tls.{}", base, field),
-                            format!("o arquivo '{}' não existe no momento", path),
+                            format!("the file '{}' doesn't exist right now", path),
                         );
                     }
                 }
@@ -205,14 +208,14 @@ pub fn validate(cfg: &FerrixConfig) -> ValidationReport {
         if st.listen.parse::<std::net::SocketAddr>().is_err() {
             report.error(
                 format!("{}.listen", base),
-                format!("'{}' não é um endereço host:porta válido", st.listen),
+                format!("'{}' is not a valid host:port address", st.listen),
             );
         }
         let no_upstream_needed = st.return_text.is_some() || st.pass.is_some();
         if !no_upstream_needed && !cfg.upstreams.contains_key(&st.upstream) {
             report.error(
                 format!("{}.upstream", base),
-                format!("o upstream '{}' não existe", st.upstream),
+                format!("upstream '{}' doesn't exist", st.upstream),
             );
         }
     }
@@ -232,11 +235,11 @@ fn validate_logging(cfg: &FerrixConfig, report: &mut ValidationReport) {
     for (field, t) in all {
         match t {
             crate::config::LogTarget::File { path, .. } if path.trim().is_empty() => {
-                report.error(field, "o destino file precisa de path")
+                report.error(field, "the file target needs a path")
             }
             crate::config::LogTarget::Http { url, .. } => {
                 if let Err(e) = crate::log_sink::parse_http_url(url) {
-                    report.error(field, format!("url inválida '{}': {}", url, e));
+                    report.error(field, format!("invalid url '{}': {}", url, e));
                 }
             }
             _ => {}
@@ -260,8 +263,8 @@ fn validate_acme(cfg: &FerrixConfig, report: &mut ValidationReport) {
     if !serves_port_80 {
         report.warn(
             "acme",
-            "nenhum host HTTP escuta na porta 80; a Let's Encrypt valida o domínio \
-             (desafio HTTP-01) pela porta 80"
+            "no HTTP host listens on port 80; Let's Encrypt validates the \
+             domain (HTTP-01 challenge) on port 80"
                 .to_string(),
         );
     }
@@ -272,7 +275,7 @@ fn validate_workers(cfg: &FerrixConfig, report: &mut ValidationReport) {
     if http.worker_connections == 0 {
         report.error(
             "http.worker_connections",
-            "precisa ser maior que zero, senão nenhum worker aceita conexões".to_string(),
+            "must be greater than zero, or no worker accepts connections".to_string(),
         );
     }
     if let Some(n) = http.worker_rlimit_nofile {
@@ -281,8 +284,9 @@ fn validate_workers(cfg: &FerrixConfig, report: &mut ValidationReport) {
             report.warn(
                 "http.worker_rlimit_nofile",
                 format!(
-                    "{} descritores não cobrem worker_threads × worker_connections ({}); \
-                     conexões podem falhar com 'too many open files'",
+                    "{} descriptors don't cover worker_threads × \
+                     worker_connections ({}); connections may fail with 'too \
+                     many open files'",
                     n, needed
                 ),
             );
@@ -296,7 +300,7 @@ fn validate_workers(cfg: &FerrixConfig, report: &mut ValidationReport) {
             report.warn(
                 "http.worker_cpu_affinity",
                 format!(
-                    "o núcleo {} pode não existir nesta máquina ({} disponíveis)",
+                    "core {} may not exist on this machine ({} available)",
                     bad, available
                 ),
             );
@@ -312,7 +316,7 @@ fn validate_listeners(cfg: &FerrixConfig, report: &mut ValidationReport) {
         if addr.rsplit_once(':').is_none() {
             report.error(
                 label,
-                format!("endereço '{}' precisa estar no formato host:porta", addr),
+                format!("address '{}' must be in host:port format", addr),
             );
         }
     }
@@ -320,7 +324,8 @@ fn validate_listeners(cfg: &FerrixConfig, report: &mut ValidationReport) {
     if cfg.http.client_max_body_size < cfg.http.proxy_request_buffer_size {
         report.warn(
             "http.proxy_request_buffer_size",
-            "o buffer de retry é maior que o corpo máximo aceito, então nunca será atingido",
+            "the retry buffer is larger than the maximum accepted body, so it \
+             will never be reached",
         );
     }
 }
@@ -333,8 +338,9 @@ fn validate_admin_auth(cfg: &FerrixConfig, report: &mut ValidationReport) {
                 report.error(
                     "admin.auth.mode",
                     format!(
-                        "a API de administração escuta em '{}', fora de loopback, sem \
-                         autenticação — configure admin.auth ou restrinja o listen a 127.0.0.1",
+                        "the admin API listens on '{}', outside loopback, \
+                         without authentication — configure admin.auth or \
+                         restrict listen to 127.0.0.1",
                         cfg.admin.listen
                     ),
                 );
@@ -342,17 +348,14 @@ fn validate_admin_auth(cfg: &FerrixConfig, report: &mut ValidationReport) {
         }
         AdminAuthMode::Token => {
             if auth.token.as_deref().unwrap_or("").trim().is_empty() {
-                report.error("admin.auth.token", "o modo token exige um token não-vazio");
+                report.error("admin.auth.token", "token mode needs a non-empty token");
             }
         }
         AdminAuthMode::Basic => {
             if auth.username.as_deref().unwrap_or("").trim().is_empty()
                 || auth.password.as_deref().unwrap_or("").is_empty()
             {
-                report.error(
-                    "admin.auth",
-                    "o modo basic exige username e password preenchidos",
-                );
+                report.error("admin.auth", "basic mode needs username and password");
             }
         }
     }
@@ -368,8 +371,8 @@ fn validate_real_ip(cfg: &FerrixConfig, report: &mut ValidationReport) {
     if cfg.real_ip.header != super::RealIpHeader::None && cfg.real_ip.trusted_proxies.is_empty() {
         report.error(
             "real_ip.trusted_proxies",
-            "usar um header de IP real sem trusted_proxies permite que qualquer cliente \
-             forje o próprio IP e escape do rate limit e do ACL",
+            "a real-IP header without trusted_proxies lets any client forge its \
+             own IP and escape the rate limit and the ACL",
         );
     }
 }
@@ -382,17 +385,15 @@ fn validate_upstreams(cfg: &FerrixConfig, report: &mut ValidationReport) {
             report.warn(
                 format!("{}.name", base),
                 format!(
-                    "a chave do mapa ('{}') difere do campo name ('{}'); a chave é o que vale",
+                    "the map key ('{}') differs from the name field ('{}'); the \
+                     key is the one used",
                     name, upstream.name
                 ),
             );
         }
 
         if upstream.targets.is_empty() {
-            report.error(
-                format!("{}.targets", base),
-                "o pool não tem nenhum servidor",
-            );
+            report.error(format!("{}.targets", base), "the pool has no servers");
             continue;
         }
 
@@ -405,21 +406,21 @@ fn validate_upstreams(cfg: &FerrixConfig, report: &mut ValidationReport) {
                         && cfg.streams.iter().any(|s| s.upstream == upstream.name) => {}
                 Ok(u) => report.error(
                     &tpath,
-                    format!("esquema '{}' não suportado; use http ou https", u.scheme()),
+                    format!("unsupported scheme '{}'; use http or https", u.scheme()),
                 ),
-                Err(e) => report.error(&tpath, format!("URL inválida '{}': {}", target.url, e)),
+                Err(e) => report.error(&tpath, format!("invalid URL '{}': {}", target.url, e)),
             }
         }
 
         if upstream.targets.iter().all(|t| t.down) {
             report.error(
                 format!("{}.targets", base),
-                "todos os servidores do pool estão marcados como down",
+                "every server in the pool is marked as down",
             );
         } else if upstream.targets.iter().all(|t| t.down || t.backup) {
             report.warn(
                 format!("{}.targets", base),
-                "o pool só tem servidores backup ativos; nenhum recebe tráfego normal",
+                "the pool only has active backup servers; none receives normal traffic",
             );
         }
 
@@ -427,13 +428,14 @@ fn validate_upstreams(cfg: &FerrixConfig, report: &mut ValidationReport) {
             if hc.interval_secs == 0 {
                 report.error(
                     format!("{}.health_check.interval_secs", base),
-                    "o intervalo precisa ser maior que zero",
+                    "the interval must be greater than zero",
                 );
             }
             if hc.timeout_secs >= hc.interval_secs && hc.interval_secs > 0 {
                 report.warn(
                     format!("{}.health_check.timeout_secs", base),
-                    "o timeout é maior ou igual ao intervalo; as verificações vão se sobrepor",
+                    "the timeout is greater than or equal to the interval; \
+                     checks will overlap",
                 );
             }
         }
@@ -449,7 +451,7 @@ fn validate_vhost_routes(
     if vhost.routes.is_empty() {
         report.warn(
             format!("{}.routes", base),
-            "sem rotas, este host responde 404 a tudo",
+            "without routes, this host answers 404 to everything",
         );
     }
 
@@ -460,11 +462,11 @@ fn validate_vhost_routes(
         let rpath = format!("{}.routes[{}]", base, j);
 
         if route.id.trim().is_empty() {
-            report.error(format!("{}.id", rpath), "o id não pode ser vazio");
+            report.error(format!("{}.id", rpath), "the id can't be empty");
         } else if !seen_route_ids.insert(&route.id) {
             report.error(
                 format!("{}.id", rpath),
-                format!("id de rota duplicado dentro do host: '{}'", route.id),
+                format!("duplicate route id in this host: '{}'", route.id),
             );
         }
 
@@ -472,8 +474,8 @@ fn validate_vhost_routes(
             report.warn(
                 format!("{}.path_prefix", rpath),
                 format!(
-                    "'{}' repete um padrão já declarado acima com o mesmo tipo de match; \
-                     esta rota nunca será alcançada",
+                    "'{}' repeats a pattern already declared above with the \
+                     same match type; this route will never be reached",
                     route.path_prefix
                 ),
             );
@@ -487,23 +489,21 @@ fn validate_vhost_routes(
             if !route.path_prefix.starts_with('@') || route.path_prefix.len() < 2 {
                 report.error(
                     format!("{}.path_prefix", rpath),
-                    format!(
-                        "rota nomeada '{}' precisa começar com '@'",
-                        route.path_prefix
-                    ),
+                    format!("named route '{}' must start with '@'", route.path_prefix),
                 );
             }
         } else if !route.path_prefix.starts_with('/') {
             report.error(
                 format!("{}.path_prefix", rpath),
-                format!("'{}' precisa começar com '/'", route.path_prefix),
+                format!("'{}' must start with '/'", route.path_prefix),
             );
         }
 
         if route.image_filter.is_some() && !cfg!(feature = "image-filter") {
             report.warn(
                 format!("{}.image_filter", rpath),
-                "este binário foi compilado sem a feature `image-filter`; o filtro será ignorado",
+                "this binary was built without the `image-filter` feature; the \
+                 filter will be ignored",
             );
         }
         for rule in vhost
@@ -519,7 +519,7 @@ fn validate_vhost_routes(
             {
                 report.error(
                     format!("{}.error_redirects", rpath),
-                    format!("a rota nomeada '{}' não existe neste host", rule.target),
+                    format!("named route '{}' doesn't exist in this host", rule.target),
                 );
             }
         }
@@ -527,26 +527,26 @@ fn validate_vhost_routes(
             RouteTargetType::ProxyUpstream => match &route.upstream_name {
                 None => report.error(
                     format!("{}.upstream_name", rpath),
-                    "rota de proxy sem upstream definido",
+                    "proxy route without an upstream",
                 ),
                 Some(name) if name.starts_with('$') => {
                     if !cfg.http.variables.contains_key(&name[1..]) {
                         report.error(
                             format!("{}.upstream_name", rpath),
-                            format!("a variável '{}' não está em http.variables", name),
+                            format!("variable '{}' is not in http.variables", name),
                         );
                     }
                 }
                 Some(name) if !cfg.upstreams.contains_key(name) => report.error(
                     format!("{}.upstream_name", rpath),
-                    format!("o upstream '{}' não existe na configuração", name),
+                    format!("upstream '{}' doesn't exist in the configuration", name),
                 ),
                 Some(_) => {}
             },
             RouteTargetType::StaticFiles => match &route.static_root {
                 None => report.error(
                     format!("{}.static_root", rpath),
-                    "rota de arquivos estáticos sem diretório definido",
+                    "static files route without a directory",
                 ),
                 Some(root) => {
                     let p = Path::new(root);
@@ -554,12 +554,12 @@ fn validate_vhost_routes(
                     if !p.exists() {
                         report.warn(
                             format!("{}.static_root", rpath),
-                            format!("o diretório '{}' não existe no momento", root),
+                            format!("directory '{}' doesn't exist right now", root),
                         );
                     } else if !p.is_dir() {
                         report.error(
                             format!("{}.static_root", rpath),
-                            format!("'{}' existe mas não é um diretório", root),
+                            format!("'{}' exists but is not a directory", root),
                         );
                     }
                 }
@@ -574,14 +574,14 @@ fn validate_vhost_routes(
                 {
                     report.error(
                         format!("{}.redirect_url", rpath),
-                        "rota de redirecionamento sem URL de destino",
+                        "redirect route without a target URL",
                     );
                 }
                 if let Some(code) = route.redirect_code {
                     if !(300..400).contains(&code) {
                         report.error(
                             format!("{}.redirect_code", rpath),
-                            format!("{} não é um código de redirecionamento (300–399)", code),
+                            format!("{} is not a redirect code (300–399)", code),
                         );
                     }
                 }
@@ -594,7 +594,7 @@ fn validate_vhost_routes(
                 {
                     report.error(
                         format!("{}.memcached.pass", rpath),
-                        "rota memcached sem endereço (memcached.pass)",
+                        "memcached route without an address (memcached.pass)",
                     );
                 }
             }
@@ -602,7 +602,7 @@ fn validate_vhost_routes(
                 if route.cgi.as_ref().is_none_or(|c| c.pass.trim().is_empty()) {
                     report.error(
                         format!("{}.cgi.pass", rpath),
-                        "rota cgi sem endereço (cgi.pass)",
+                        "cgi route without an address (cgi.pass)",
                     );
                 }
             }
@@ -611,7 +611,7 @@ fn validate_vhost_routes(
                 if !(200..600).contains(&code) {
                     report.error(
                         format!("{}.redirect_code", rpath),
-                        format!("{} não é um código HTTP válido", code),
+                        format!("{} is not a valid HTTP code", code),
                     );
                 }
             }
@@ -621,7 +621,7 @@ fn validate_vhost_routes(
             if rl.requests_per_second == 0 {
                 report.error(
                     format!("{}.rate_limit.requests_per_second", rpath),
-                    "a taxa precisa ser maior que zero; para bloquear tudo use um ACL",
+                    "the rate must be greater than zero; to block everything use an ACL",
                 );
             }
         }
@@ -631,7 +631,7 @@ fn validate_vhost_routes(
         if rl.requests_per_second == 0 {
             report.error(
                 format!("{}.rate_limit.requests_per_second", base),
-                "a taxa precisa ser maior que zero; para bloquear tudo use um ACL",
+                "the rate must be greater than zero; to block everything use an ACL",
             );
         }
     }
@@ -651,7 +651,7 @@ pub fn compile_route_regex(match_type: RouteMatchType, pattern: &str) -> Result<
     } else {
         pattern.to_string()
     };
-    Regex::new(&source).map_err(|e| format!("expressão regular inválida '{}': {}", pattern, e))
+    Regex::new(&source).map_err(|e| format!("invalid regular expression '{}': {}", pattern, e))
 }
 
 #[cfg(test)]
@@ -739,7 +739,7 @@ mod tests {
 
         let report = validate(&cfg);
         assert!(!report.is_valid());
-        assert!(report.summary().contains("expressão regular inválida"));
+        assert!(report.summary().contains("invalid regular expression"));
     }
 
     #[test]
@@ -752,7 +752,7 @@ mod tests {
 
         let report = validate(&cfg);
         assert!(!report.is_valid());
-        assert!(report.summary().contains("id de rota duplicado"));
+        assert!(report.summary().contains("duplicate route id"));
     }
 
     #[test]
@@ -766,7 +766,7 @@ mod tests {
         let report = validate(&cfg);
 
         assert!(report.is_valid());
-        assert!(report.summary().contains("nunca será alcançada"));
+        assert!(report.summary().contains("will never be reached"));
     }
 
     #[test]
@@ -814,7 +814,7 @@ mod tests {
 
         let report = validate(&cfg);
         assert!(!report.is_valid());
-        assert!(report.summary().contains("forje o próprio IP"));
+        assert!(report.summary().contains("forge its own IP"));
     }
 
     #[test]

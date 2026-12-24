@@ -420,7 +420,7 @@ impl ProxyEngine {
         match AccessControl::evaluate(vhost.satisfy, ip_ok, vhost.basic_auth.as_ref(), headers) {
             AccessDecision::Allow => {}
             AccessDecision::Forbidden => {
-                warn!(ip = %client_ip, "IP recusado pelo controle de acesso");
+                warn!(ip = %client_ip, "IP refused by access control");
                 return (
                     StatusCode::FORBIDDEN,
                     "403 Forbidden - Access Denied by Ferrix ACL",
@@ -469,7 +469,7 @@ impl ProxyEngine {
                     warn!(ip = %client_ip, "limit_req dry run: limit exceeded");
                 }
                 RateLimitDecision::Reject => {
-                    warn!(ip = %client_ip, "limite de taxa do host excedido");
+                    warn!(ip = %client_ip, "host rate limit exceeded");
                     return rate_limit_response(rl);
                 }
             }

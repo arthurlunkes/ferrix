@@ -44,7 +44,7 @@ pub struct ParseError {
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "linha {}: {}", self.line, self.message)
+        write!(f, "line {}: {}", self.line, self.message)
     }
 }
 
@@ -65,7 +65,7 @@ pub fn parse(input: &str) -> Result<Vec<Directive>, ParseError> {
     if cursor < tokens.len() {
         return Err(ParseError {
             line: tokens[cursor].line,
-            message: "'}' sem bloco correspondente".to_string(),
+            message: "'}' without a matching block".to_string(),
         });
     }
     Ok(directives)
@@ -79,7 +79,7 @@ fn parse_block(
     if depth > 64 {
         return Err(ParseError {
             line: tokens.get(*cursor).map(|t| t.line).unwrap_or(0),
-            message: "blocos aninhados demais".to_string(),
+            message: "blocks nested too deeply".to_string(),
         });
     }
 
@@ -102,7 +102,7 @@ fn parse_block(
             Token::OpenBrace => {
                 return Err(ParseError {
                     line: spanned.line,
-                    message: "'{' sem uma diretiva antes".to_string(),
+                    message: "'{' without a directive before it".to_string(),
                 });
             }
             Token::Word(name) => {
@@ -115,7 +115,7 @@ fn parse_block(
                     let Some(next) = tokens.get(*cursor) else {
                         return Err(ParseError {
                             line,
-                            message: format!("a diretiva '{}' termina sem ';'", name),
+                            message: format!("directive '{}' ends without ';'", name),
                         });
                     };
 
@@ -148,7 +148,7 @@ fn parse_block(
                         Token::CloseBrace => {
                             return Err(ParseError {
                                 line: next.line,
-                                message: format!("a diretiva '{}' termina sem ';'", name),
+                                message: format!("directive '{}' ends without ';'", name),
                             });
                         }
                     }
@@ -160,7 +160,7 @@ fn parse_block(
     if depth > 0 {
         return Err(ParseError {
             line: tokens.last().map(|t| t.line).unwrap_or(0),
-            message: "bloco aberto sem '}'".to_string(),
+            message: "open block without '}'".to_string(),
         });
     }
 
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn missing_semicolon_is_an_error() {
         let err = parse("listen 80").unwrap_err();
-        assert!(err.message.contains("sem ';'"));
+        assert!(err.message.contains("without ';'"));
     }
 
     #[test]

@@ -163,7 +163,7 @@ impl ProxyEngine {
                 break;
             }
             if attempt_deadline.is_some_and(|d| crate::event::clock::now() >= d) {
-                last_error = Some("tempo de failover esgotado".to_string());
+                last_error = Some("failover time exhausted".to_string());
                 break;
             }
             let counted = track_conns || target.max_conns.is_some();
@@ -188,7 +188,7 @@ impl ProxyEngine {
                             &target.url,
                             target.max_fails,
                         );
-                        last_error = Some(format!("upstream respondeu {}", resp.status));
+                        last_error = Some(format!("upstream answered {}", resp.status));
                         continue;
                     }
                     self.health_checker

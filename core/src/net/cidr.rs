@@ -15,7 +15,7 @@ impl IpRule {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let s = raw.trim();
         if s.is_empty() {
-            return Err("entrada de IP vazia".to_string());
+            return Err("empty IP entry".to_string());
         }
         if s == "*" || s.eq_ignore_ascii_case("all") {
             return Ok(IpRule::Any);

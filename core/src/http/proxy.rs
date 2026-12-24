@@ -157,7 +157,7 @@ impl ProxyEngine {
             }
             if let Some(deadline) = attempt_deadline {
                 if crate::event::clock::now() >= deadline {
-                    last_error = Some("tempo de failover esgotado".to_string());
+                    last_error = Some("failover time exhausted".to_string());
                     break;
                 }
             }
@@ -194,7 +194,7 @@ impl ProxyEngine {
                             &target.url,
                             target.max_fails,
                         );
-                        last_error = Some(format!("upstream respondeu {}", status));
+                        last_error = Some(format!("upstream answered {}", status));
                         continue;
                     }
 
