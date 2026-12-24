@@ -761,6 +761,7 @@ They apply after a restart (the reload warns about it).
 ### Static files, errors and headers (nginx behaviour)
 
 - URLs are percent-decoded and `.`/`..` resolved before routing (`/meu%20arquivo.pdf` serves `meu arquivo.pdf`); a path escaping the root is 400.
+- On Windows and macOS, where `/Private` and `/private` are the same folder, route paths and regexes ignore case, like nginx. Windows also refuses (404) names it would open as another file: `\` in a path, a trailing dot or space, `file::$DATA`, short names (`PROGRA~1`) and devices (`CON`, `NUL`).
 - A directory requested without the trailing slash is redirected (301) to `dir/`.
 - Multiple ranges (`Range: bytes=0-1,4-5`) get a `multipart/byteranges` 206.
 - Errors and redirects Ferrix itself generates use a built-in HTML page (light/dark). Backend, CGI, gRPC and `return` bodies are never replaced; `error_pages` still wins.

@@ -157,7 +157,17 @@ scoop install https://raw.githubusercontent.com/arthurlunkes/ferrix/main/packagi
 ferrix run --config ferrix.yaml
 ```
 
-`scoop update ferrix` installs new versions. Without Scoop, `core\scripts\install.ps1` (from a checkout of this repository) installs it under `C:\Program Files\Ferrix`.
+`scoop update ferrix` installs new versions. `start`, `status`, `reload`, `restart` and `stop` work as on Linux; use the same `--config` in all of them. To control a server started by an administrator, open the terminal as administrator too.
+
+Without Scoop, from a checkout of this repository (needs Rust), in a PowerShell window opened as administrator:
+
+```powershell
+.\core\scripts\install.ps1                    # builds and installs to C:\Program Files\Ferrix
+.\core\scripts\install.ps1 -InstallService    # the same, and starts Ferrix with Windows
+.\core\scripts\install.ps1 -Uninstall         # removes both, keeps the configuration
+```
+
+`-InstallService` creates a startup task named `Ferrix` that runs as the restricted `LOCAL SERVICE` account and starts it again if it stops. The configuration is `C:\ProgramData\Ferrix\ferrix.yaml`; only administrators and that account can read it, because it holds the admin token. Give `LOCAL SERVICE` read access to the folders your sites serve.
 
 ### Switching from a source install
 
