@@ -1,7 +1,7 @@
 class Ferrix < Formula
   desc "High-performance web server and reverse proxy written in Rust, inspired by nginx"
   homepage "https://github.com/arthurlunkes/ferrix"
-  license "MIT"
+  license "Apache-2.0"
 
   on_macos do
     on_arm do

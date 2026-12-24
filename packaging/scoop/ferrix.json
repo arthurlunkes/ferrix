@@ -2,7 +2,7 @@
     "version": "0.2.1",
     "description": "High-performance web server and reverse proxy written in Rust, inspired by nginx",
     "homepage": "https://github.com/arthurlunkes/ferrix",
-    "license": "MIT",
+    "license": "Apache-2.0",
     "architecture": {
         "64bit": {
             "url": "https://github.com/arthurlunkes/ferrix/releases/download/v0.2.1/ferrix-v0.2.1-x86_64-pc-windows-msvc.zip",
