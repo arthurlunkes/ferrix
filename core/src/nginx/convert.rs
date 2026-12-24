@@ -186,7 +186,7 @@ impl Converter {
             return Vec::new();
         }
 
-        let mut paths = if Path::new(pattern).is_absolute() || base == self.search_root {
+        let mut paths = if is_absolute(pattern) || base == self.search_root {
             Vec::new()
         } else {
             resolve_include_paths(pattern, &self.search_root.clone())
@@ -196,7 +196,7 @@ impl Converter {
         }
 
         let mut resolved_by_name = false;
-        if paths.is_empty() && !pattern.contains('*') && Path::new(pattern).is_absolute() {
+        if paths.is_empty() && !pattern.contains('*') && is_absolute(pattern) {
             if let Some(name) = Path::new(pattern).file_name() {
                 let matches = find_files_by_name(&self.search_root, name, 0);
                 if matches.len() == 1 {
@@ -3546,8 +3546,14 @@ fn find_files_by_name(root: &Path, name: &std::ffi::OsStr, depth: usize) -> Vec<
     found
 }
 
+/// nginx paths such as `/etc/nginx/mime.types` have no drive letter, so Windows alone
+/// wouldn't call them absolute.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || Path::new(path).is_absolute()
+}
+
 fn resolve_include_paths(pattern: &str, base: &Path) -> Vec<PathBuf> {
-    let joined = if Path::new(pattern).is_absolute() {
+    let joined = if is_absolute(pattern) {
         PathBuf::from(pattern)
     } else {
         base.join(pattern)
@@ -4387,7 +4393,7 @@ mod tests {
             .report
             .files
             .iter()
-            .filter(|f| f.ends_with("snippets/proxy.conf"))
+            .filter(|f| f.replace('\\', "/").ends_with("snippets/proxy.conf"))
             .count();
         assert_eq!(
             snippet_occurrences, 1,

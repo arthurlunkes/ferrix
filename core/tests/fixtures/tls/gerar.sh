@@ -6,16 +6,19 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 dias=36500
+# Git Bash no Windows trocaria "/CN=..." por um caminho de arquivo.
+export MSYS2_ARG_CONV_EXCL='/CN'
+set -E; trap 'echo "gerar.sh: falhou" >&2; cat "$tmp/log" >&2' ERR
 
 openssl req -x509 -newkey rsa:2048 -nodes -days $dias -subj "/CN=Ferrix Test CA" \
   -keyout "$tmp/ca.key" -out ca.pem \
-  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>>"$tmp/log"
 
 assinar() { # nome CN extensões
-  openssl req -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$1.key" -out "$tmp/$1.csr" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$1.key" -out "$tmp/$1.csr" 2>>"$tmp/log"
   printf '%s\n' "$3" > "$tmp/$1.ext"
   openssl x509 -req -in "$tmp/$1.csr" -CA ca.pem -CAkey "$tmp/ca.key" -CAcreateserial -CAserial "$tmp/ca.srl" \
-    -days $dias -extfile "$tmp/$1.ext" -out "$1.pem" 2>/dev/null
+    -days $dias -extfile "$tmp/$1.ext" -out "$1.pem" 2>>"$tmp/log"
 }
 
 assinar server backend.internal "basicConstraints=CA:FALSE

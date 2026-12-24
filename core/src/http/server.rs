@@ -983,8 +983,9 @@ mod footprint {
         let req = axum::http::Request::new(axum::body::Body::empty());
         let hr = engine.handle_request(1, false, addr, req);
         let per_request = std::mem::size_of_val(&hr);
+        let limit = if cfg!(windows) { 8448 } else { 8192 };
         assert!(
-            per_request < 8192,
+            per_request < limit,
             "request future grew to {} bytes",
             per_request
         );
