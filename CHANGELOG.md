@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Prometheus: request counts and latency histograms per virtual host (`ferrix_vhost_*`) and per upstream target (`ferrix_upstream_*`).
+- Windows: `install.ps1 -InstallService` starts Ferrix with Windows, `-Uninstall` removes it.
+
+### Changed
+- Messages of `ferrix -t` and of the nginx importer are in English.
+
+### Fixed
+- Windows: `start`, `status`, `reload`, `restart` and `stop` work; `install.ps1` finds the built binary; `ferrix import` follows absolute `include` paths.
+- Starting on a port that is already in use fails with an error instead of running without serving it, or sharing the traffic with another Ferrix on Linux.
+- Packages declare the right license (Apache-2.0).
+
 ### Security
+- Windows and macOS: routes and their access rules ignore case, as the file system does, so `/PRIVATE` no longer escapes a rule for `/private`.
+- Windows: paths with `\`, trailing dots or spaces, `::$DATA`, short names, device names or network shares are refused before any file is opened.
 - The dashboard served from `admin.dashboard_dir` now requires the same authentication as `/api` and `/metrics`; unauthenticated requests receive `401`. In token mode, `/?token=<token>` sets a short-lived `HttpOnly` cookie so the dashboard assets load, and the token is removed from the address bar.
 - Every dashboard page carries `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options` and `Referrer-Policy`, in every authentication mode.
 
