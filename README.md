@@ -86,7 +86,6 @@ ferrix/
 │   ├── src/               # Components, metrics screens and auth modal
 │   └── dist/              # Built assets, served by the core itself (admin.dashboard_dir)
 │
-├── static_demo/           # Demo folder of static files served by the core
 ├── docs/                  # Detailed documentation (Portuguese): overview, configuration, API...
 ├── ferrix.yaml            # Local config (generated on first run, not tracked by git)
 └── test_backends.js       # Mock servers for load-balancing tests
@@ -193,7 +192,8 @@ scoop install https://raw.githubusercontent.com/arthurlunkes/ferrix/main/packagi
 #### On Windows (PowerShell as Administrator):
 
 ```powershell
-.\core\scripts\install.ps1
+.\core\scripts\install.ps1                    # build and install
+.\core\scripts\install.ps1 -InstallService    # ... and start it with Windows
 ```
 
 ---

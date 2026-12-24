@@ -17,7 +17,7 @@ description: |
   HTTP/1.1, HTTP/2 and HTTP/3, and a web dashboard.
 vendor: Ferrix
 homepage: https://github.com/arthurlunkes/ferrix
-license: MIT
+license: Apache-2.0
 
 provides:
   - httpd

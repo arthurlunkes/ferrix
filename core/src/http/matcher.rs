@@ -6,6 +6,8 @@ use crate::config::{
     validate::compile_route_regex, FerrixConfig, LoadBalanceAlgorithm, RouteMatchType, RouteRule,
     VirtualHost,
 };
+use crate::http::fs_path::{caseless_eq, caseless_prefix_len, CASELESS};
+use crate::http::proxy::{UpstreamAddr, UpstreamId};
 use crate::http::realip::RealIpResolver;
 use crate::http::upstream::hash::HashRing;
 use crate::net::cidr::IpMatcher;
@@ -24,10 +26,10 @@ pub enum RouteMatchReason {
 impl RouteMatchReason {
     pub fn as_str(&self) -> &'static str {
         match self {
-            RouteMatchReason::Exact => "match exato",
-            RouteMatchReason::PrefixPriority => "prefixo prioritário (^~)",
-            RouteMatchReason::Regex => "expressão regular",
-            RouteMatchReason::LongestPrefix => "prefixo mais longo",
+            RouteMatchReason::Exact => "exact match",
+            RouteMatchReason::PrefixPriority => "priority prefix (^~)",
+            RouteMatchReason::Regex => "regular expression",
+            RouteMatchReason::LongestPrefix => "longest prefix",
         }
     }
 }
@@ -52,12 +54,12 @@ pub enum VHostMatchReason {
 impl VHostMatchReason {
     pub fn as_str(&self) -> &'static str {
         match self {
-            VHostMatchReason::Exact => "nome exato",
-            VHostMatchReason::WildcardPrefix => "curinga *.dominio",
-            VHostMatchReason::WildcardSuffix => "curinga nome.*",
-            VHostMatchReason::Regex => "expressão regular",
-            VHostMatchReason::CatchAll => "curinga total",
-            VHostMatchReason::Fallback => "fallback para o primeiro host",
+            VHostMatchReason::Exact => "exact name",
+            VHostMatchReason::WildcardPrefix => "wildcard *.domain",
+            VHostMatchReason::WildcardSuffix => "wildcard name.*",
+            VHostMatchReason::Regex => "regular expression",
+            VHostMatchReason::CatchAll => "catch-all wildcard",
+            VHostMatchReason::Fallback => "fallback to the first host",
         }
     }
 }
@@ -149,12 +151,18 @@ struct CompiledRoute {
 
     response_headers: Vec<(HeaderName, HeaderValue, bool)>,
     plain_proxy: bool,
+    caseless: bool,
 }
 
 impl CompiledRoute {
-    fn build(vhost: &VirtualHost, route: &RouteRule) -> Self {
+    fn build(vhost: &VirtualHost, route: &RouteRule, caseless: bool) -> Self {
         let regex = if route.match_type.is_regex() {
-            compile_route_regex(route.match_type, &route.path_prefix).ok()
+            let kind = if caseless {
+                RouteMatchType::RegexCaseInsensitive
+            } else {
+                route.match_type
+            };
+            compile_route_regex(kind, &route.path_prefix).ok()
         } else {
             None
         };
@@ -166,16 +174,29 @@ impl CompiledRoute {
             denied_ips: IpMatcher::compile(&route.denied_ips).0,
             response_headers: compile_response_headers(vhost, route),
             plain_proxy: false,
+            caseless,
+        }
+    }
+
+    fn matched_len(&self, path: &str) -> Option<usize> {
+        if path.starts_with(&self.pattern) {
+            Some(self.pattern.len())
+        } else if self.caseless {
+            caseless_prefix_len(path, &self.pattern)
+        } else {
+            None
         }
     }
 
     fn prefix_matches(&self, path: &str) -> bool {
         match self.match_type {
             RouteMatchType::PrefixLiteral | RouteMatchType::PrefixPriority => {
-                path.starts_with(&self.pattern)
+                self.matched_len(path).is_some()
             }
 
-            RouteMatchType::Prefix => prefix_matches_on_boundary(&self.pattern, path),
+            RouteMatchType::Prefix => self.matched_len(path).is_some_and(|n| {
+                self.pattern == "/" || matches!(path.as_bytes().get(n), None | Some(b'/'))
+            }),
             _ => false,
         }
     }
@@ -275,13 +296,17 @@ pub struct CompiledConfig {
     pub real_ip: RealIpResolver,
     vhosts: Vec<CompiledVHost>,
     rings: crate::fasthash::FastMap<String, HashRing>,
-    target_headers: crate::fasthash::FastMap<String, Vec<Option<HeaderValue>>>,
+    target_addrs: crate::fasthash::FastMap<String, Vec<Option<UpstreamAddr>>>,
     pub server_header: HeaderValue,
     pub buffers_body_for_vars: bool,
 }
 
 impl CompiledConfig {
     pub fn build(config: Arc<FerrixConfig>) -> Self {
+        Self::build_for(config, CASELESS)
+    }
+
+    fn build_for(config: Arc<FerrixConfig>, caseless: bool) -> Self {
         let vhosts: Vec<CompiledVHost> = config
             .vhosts
             .iter()
@@ -295,7 +320,7 @@ impl CompiledConfig {
                 routes: v
                     .routes
                     .iter()
-                    .map(|r| CompiledRoute::build(v, r))
+                    .map(|r| CompiledRoute::build(v, r, caseless))
                     .collect(),
                 allowed_ips: IpMatcher::compile(&v.allowed_ips).0,
                 denied_ips: IpMatcher::compile(&v.denied_ips).0,
@@ -331,14 +356,18 @@ impl CompiledConfig {
             .filter(|(_, u)| u.algorithm == LoadBalanceAlgorithm::ConsistentHash)
             .map(|(name, u)| (name.clone(), HashRing::build(u)))
             .collect();
-        let target_headers = config
+        let target_addrs = config
             .upstreams
             .iter()
             .map(|(name, u)| {
                 let values = u
                     .targets
                     .iter()
-                    .map(|t| HeaderValue::from_str(&t.url).ok())
+                    .map(|t| {
+                        let target = HeaderValue::from_str(&t.url).ok()?;
+                        let pool = name.clone();
+                        Some(UpstreamAddr(Arc::new(UpstreamId { pool, target })))
+                    })
                     .collect();
                 (name.clone(), values)
             })
@@ -356,7 +385,7 @@ impl CompiledConfig {
             real_ip,
             vhosts,
             rings,
-            target_headers,
+            target_addrs,
             server_header,
             buffers_body_for_vars,
         }
@@ -369,8 +398,8 @@ impl CompiledConfig {
             .is_some_and(|r| r.plain_proxy)
     }
 
-    pub fn target_header(&self, upstream: &str, index: usize) -> Option<&HeaderValue> {
-        self.target_headers.get(upstream)?.get(index)?.as_ref()
+    pub fn target_addr(&self, upstream: &str, index: usize) -> Option<&UpstreamAddr> {
+        self.target_addrs.get(upstream)?.get(index)?.as_ref()
     }
 
     pub fn hash_ring(&self, upstream: &str) -> Option<&HashRing> {
@@ -527,6 +556,8 @@ impl CompiledConfig {
         let vhost = self.vhosts.get(vhost_index)?;
 
         let mut best_prefix: Option<(usize, usize, bool)> = None;
+        let mut best_same_case = false;
+        let mut exact_other_case = None;
 
         for (i, route) in vhost.routes.iter().enumerate() {
             match route.match_type {
@@ -537,14 +568,27 @@ impl CompiledConfig {
                             reason: RouteMatchReason::Exact,
                         });
                     }
+                    if route.caseless
+                        && exact_other_case.is_none()
+                        && caseless_eq(path, &route.pattern)
+                    {
+                        exact_other_case = Some(RouteMatch {
+                            route_index: i,
+                            reason: RouteMatchReason::Exact,
+                        });
+                    }
                 }
                 RouteMatchType::Prefix
                 | RouteMatchType::PrefixLiteral
                 | RouteMatchType::PrefixPriority => {
                     if route.prefix_matches(path) {
                         let len = route.pattern.len();
+                        let same_case = path.starts_with(&route.pattern);
 
-                        if best_prefix.is_none_or(|(best, _, _)| len > best) {
+                        if best_prefix.is_none_or(|(best, _, _)| {
+                            len > best || (len == best && same_case && !best_same_case)
+                        }) {
+                            best_same_case = same_case;
                             best_prefix =
                                 Some((len, i, route.match_type == RouteMatchType::PrefixPriority));
                         }
@@ -554,6 +598,10 @@ impl CompiledConfig {
                 | RouteMatchType::RegexCaseInsensitive
                 | RouteMatchType::Named => {}
             }
+        }
+
+        if exact_other_case.is_some() {
+            return exact_other_case;
         }
 
         if let Some((_, i, true)) = best_prefix {
@@ -591,17 +639,6 @@ fn normalize_prefix(pattern: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-fn prefix_matches_on_boundary(pattern: &str, path: &str) -> bool {
-    if pattern == "/" {
-        return path.starts_with('/');
-    }
-    if !path.starts_with(pattern) {
-        return false;
-    }
-
-    matches!(path.as_bytes().get(pattern.len()), None | Some(b'/'))
 }
 
 #[cfg(test)]
@@ -657,6 +694,38 @@ mod tests {
                 .id
                 .as_str()
         })
+    }
+
+    #[test]
+    fn caseless_file_systems_match_routes_in_any_case() {
+        let routes = || {
+            vec![
+                route("root", "/", RouteMatchType::Prefix),
+                route("private", "/private", RouteMatchType::Prefix),
+                route("exact", "/Exact", RouteMatchType::Exact),
+                route("regex", r"\.php$", RouteMatchType::Regex),
+                route("api", "/api", RouteMatchType::Prefix),
+                route("API", "/API", RouteMatchType::Prefix),
+            ]
+        };
+        let build = |caseless| {
+            let cfg = FerrixConfig {
+                vhosts: vec![vhost("v", &["*"], routes())],
+                ..Default::default()
+            };
+            CompiledConfig::build_for(Arc::new(cfg), caseless)
+        };
+        let any = build(true);
+        assert_eq!(matched_id(&any, 0, "/PRIVATE/x"), Some("private"));
+        assert_eq!(matched_id(&any, 0, "/PRIVATEER"), Some("root"));
+        assert_eq!(matched_id(&any, 0, "/exact"), Some("exact"));
+        assert_eq!(matched_id(&any, 0, "/a.PHP"), Some("regex"));
+        assert_eq!(matched_id(&any, 0, "/api/x"), Some("api"));
+        assert_eq!(matched_id(&any, 0, "/API/x"), Some("API"));
+        let same = build(false);
+        assert_eq!(matched_id(&same, 0, "/PRIVATE/x"), Some("root"));
+        assert_eq!(matched_id(&same, 0, "/exact"), Some("root"));
+        assert_eq!(matched_id(&same, 0, "/a.PHP"), Some("root"));
     }
 
     #[test]

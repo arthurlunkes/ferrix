@@ -28,11 +28,11 @@ pub fn import_str(source: &str, file_name: &str) -> Result<ImportResult, ParseEr
 
 pub fn import_file(path: &Path) -> Result<ImportResult, String> {
     let source = std::fs::read_to_string(path)
-        .map_err(|e| format!("não foi possível ler {}: {}", path.display(), e))?;
+        .map_err(|e| format!("could not read {}: {}", path.display(), e))?;
     let file_name = path.display().to_string();
 
     let mut directives =
-        parse(&source).map_err(|e| format!("erro de sintaxe em {}: {}", file_name, e))?;
+        parse(&source).map_err(|e| format!("syntax error in {}: {}", file_name, e))?;
 
     let base_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
 
@@ -186,7 +186,7 @@ impl Converter {
             return Vec::new();
         }
 
-        let mut paths = if Path::new(pattern).is_absolute() || base == self.search_root {
+        let mut paths = if is_absolute(pattern) || base == self.search_root {
             Vec::new()
         } else {
             resolve_include_paths(pattern, &self.search_root.clone())
@@ -196,7 +196,7 @@ impl Converter {
         }
 
         let mut resolved_by_name = false;
-        if paths.is_empty() && !pattern.contains('*') && Path::new(pattern).is_absolute() {
+        if paths.is_empty() && !pattern.contains('*') && is_absolute(pattern) {
             if let Some(name) = Path::new(pattern).file_name() {
                 let matches = find_files_by_name(&self.search_root, name, 0);
                 if matches.len() == 1 {
@@ -213,7 +213,7 @@ impl Converter {
                 "include",
                 &d.source(),
                 format!(
-                    "nenhum arquivo encontrado para '{}'; o conteúdo dele não foi migrado",
+                    "no file found for '{}'; its content was not migrated",
                     pattern
                 ),
             );
@@ -227,8 +227,9 @@ impl Converter {
                 "include",
                 &d.source(),
                 format!(
-                    "o caminho '{}' não existe nesta máquina; usado '{}', encontrado pelo nome \
-                     dentro da pasta importada — confirme se é o arquivo certo",
+                    "path '{}' doesn't exist on this machine; used '{}', found \
+                     by name inside the imported folder — check that it is the \
+                     right file",
                     pattern,
                     paths[0].display()
                 ),
@@ -251,7 +252,7 @@ impl Converter {
                         d.line,
                         "include",
                         &d.source(),
-                        format!("erro de sintaxe em {}: {}", display, e),
+                        format!("syntax error in {}: {}", display, e),
                     ),
                 },
                 Err(e) => self.report.unsupported(
@@ -259,7 +260,7 @@ impl Converter {
                     d.line,
                     "include",
                     &d.source(),
-                    format!("não foi possível ler {}: {}", display, e),
+                    format!("could not read {}: {}", display, e),
                 ),
             }
         }
@@ -308,11 +309,11 @@ impl Converter {
                                 if let Some(n) = item.arg(0).and_then(|v| v.parse().ok()) {
                                     self.config.http.worker_connections = n;
                                 }
-                                self.converted(item, "virou http.worker_connections");
+                                self.converted(item, "converted to http.worker_connections");
                             }
                             _ => self.converted(
                                 item,
-                                "o runtime assíncrono do Ferrix escolhe o mecanismo de eventos sozinho",
+                                "Ferrix's async runtime picks the event mechanism by itself",
                             ),
                         }
                     }
@@ -323,23 +324,23 @@ impl Converter {
                     }
                     self.converted(
                         d,
-                        "virou http.worker_threads (\"auto\" = número de núcleos)",
+                        "converted to http.worker_threads (\"auto\" = number of cores)",
                     );
                 }
                 "worker_rlimit_nofile" => {
                     self.config.http.worker_rlimit_nofile = d.arg(0).and_then(|v| v.parse().ok());
-                    self.converted(d, "virou http.worker_rlimit_nofile");
+                    self.converted(d, "converted to http.worker_rlimit_nofile");
                 }
                 "worker_cpu_affinity" => {
                     self.config.http.worker_cpu_affinity = parse_cpu_affinity(&d.args);
-                    self.converted(d, "virou http.worker_cpu_affinity");
+                    self.converted(d, "converted to http.worker_cpu_affinity");
                 }
                 "error_log" => self.convert_error_log(d),
                 "worker_shutdown_timeout" => {
                     if let Some(v) = d.arg(0).and_then(parse_time_ms) {
                         self.config.http.shutdown_timeout_ms = v;
                     }
-                    self.converted(d, "virou http.shutdown_timeout_ms");
+                    self.converted(d, "converted to http.shutdown_timeout_ms");
                 }
                 "stream" => self.convert_stream(d),
                 "load_module" | "pid" | "user" | "daemon" => {
@@ -349,7 +350,7 @@ impl Converter {
                         d.line,
                         &d.name,
                         &d.source(),
-                        "detalhe de processo do nginx, sem equivalente necessário",
+                        "nginx process detail, no equivalent needed",
                     );
                 }
                 _ => self.dispatch_top_level(d),
@@ -359,7 +360,7 @@ impl Converter {
         if self.config.vhosts.is_empty() {
             self.config.vhosts.push(VirtualHost {
                 id: "vhost-importado".to_string(),
-                name: "Host padrão (nenhum server encontrado)".to_string(),
+                name: "Default host (no server found)".to_string(),
                 server_names: vec!["*".to_string()],
                 listen_port: 8000,
                 headers: HashMap::new(),
@@ -438,12 +439,15 @@ impl Converter {
                     if let Some(var) = item.arg(1) {
                         self.stream_maps.insert(var.to_string(), m);
                     }
-                    self.converted(item, "virou sni_routes no stream que usar a variável");
+                    self.converted(
+                        item,
+                        "converted to sni_routes in the stream that uses the variable",
+                    );
                 }
                 "server" => self.convert_stream_server(item),
                 "log_format" | "access_log" | "error_log" => self.converted(
                     item,
-                    "o Ferrix não grava log por sessão TCP/UDP; o tráfego segue normalmente",
+                    "Ferrix doesn't log each TCP/UDP session; traffic flows normally",
                 ),
                 _ => self.note_unsupported(item),
             }
@@ -567,7 +571,7 @@ impl Converter {
                 d.line,
                 "stream server",
                 &d.source(),
-                "precisa de 'listen' e 'proxy_pass' para virar um stream",
+                "needs 'listen' and 'proxy_pass' to become a stream",
             );
             return;
         };
@@ -624,7 +628,7 @@ impl Converter {
             send_proxy_protocol: send_pp,
             ..extra
         });
-        self.converted(d, "virou um proxy TCP/UDP em streams");
+        self.converted(d, "converted to a TCP/UDP proxy in streams");
     }
 
     fn resolve_pass_url(&self, pass: &str) -> Option<String> {
@@ -665,7 +669,7 @@ impl Converter {
             Some("permanent") => RewriteFlag::Permanent,
             _ => RewriteFlag::None,
         };
-        self.converted(d, "virou uma regra de rewrite");
+        self.converted(d, "converted to a rewrite rule");
         Some(crate::config::RewriteRule {
             pattern: pattern.to_string(),
             replacement: replacement.to_string(),
@@ -707,7 +711,7 @@ impl Converter {
                 _ => self.note_unsupported(inner),
             }
         }
-        self.converted(d, "virou uma condição (if)");
+        self.converted(d, "converted to a condition (if)");
         Some(c)
     }
 
@@ -777,7 +781,7 @@ impl Converter {
             },
         };
         self.config.http.variables.insert(name, def);
-        self.converted(d, "virou http.variables");
+        self.converted(d, "converted to http.variables");
     }
 
     fn apply_protocol_limit(&mut self, d: &Directive) -> bool {
@@ -812,15 +816,12 @@ impl Converter {
             | "quic_retry"
             | "quic_host_key"
             | "quic_active_connection_id_limit" => {
-                self.converted(
-                    d,
-                    "detalhe interno do protocolo; o Ferrix usa o padrão do hyper/quinn",
-                );
+                self.converted(d, "protocol internals; Ferrix uses the hyper/quinn default");
                 return true;
             }
             _ => return false,
         }
-        self.converted(d, "virou http.http2 / http.http3");
+        self.converted(d, "converted to http.http2 / http.http3");
         true
     }
 
@@ -847,7 +848,7 @@ impl Converter {
             }
             "default_type" => {
                 self.config.http.default_type = d.arg(0).map(String::from);
-                self.converted(d, "virou http.default_type");
+                self.converted(d, "converted to http.default_type");
             }
             "types" => {
                 for e in d.block.iter().flatten() {
@@ -861,25 +862,25 @@ impl Converter {
                         }
                     }
                 }
-                self.converted(d, "virou http.mime_types");
+                self.converted(d, "converted to http.mime_types");
             }
             "recursive_error_pages" => {
                 self.recursive_error_pages = d.arg(0) == Some("on");
-                self.converted(d, "virou recursive_error_pages nos hosts");
+                self.converted(d, "converted to recursive_error_pages in the hosts");
             }
             "underscores_in_headers" => {
                 self.config.http.underscores_in_headers = d.arg(0) == Some("on");
-                self.converted(d, "virou http.underscores_in_headers");
+                self.converted(d, "converted to http.underscores_in_headers");
             }
             "ignore_invalid_headers" => {
                 self.config.http.ignore_invalid_headers = d.arg(0) != Some("off");
-                self.converted(d, "virou http.ignore_invalid_headers");
+                self.converted(d, "converted to http.ignore_invalid_headers");
             }
             "large_client_header_buffers" => {
                 if let Some(size) = d.arg(1).and_then(parse_size) {
                     self.config.http.max_header_line_bytes = size as usize;
                 }
-                self.converted(d, "o tamanho virou http.max_header_line_bytes");
+                self.converted(d, "the size was converted to http.max_header_line_bytes");
             }
             "map" | "geo" | "split_clients" => self.convert_variable(d),
             "json_set" => match (d.arg(0), d.arg(1), d.arg(2)) {
@@ -891,7 +892,7 @@ impl Converter {
                             path: path.to_string(),
                         },
                     );
-                    self.converted(d, "virou uma variável json em http.variables");
+                    self.converted(d, "converted to a json variable in http.variables");
                 }
                 _ => self.note_unsupported(d),
             },
@@ -904,7 +905,8 @@ impl Converter {
                         d.line,
                         &d.name,
                         &d.source(),
-                        "o Ferrix lê bases MaxMind .mmdb (GeoLite2); baixe a versão .mmdb e use http.geoip",
+                        "Ferrix reads MaxMind .mmdb databases (GeoLite2); \
+                         download the .mmdb version and use http.geoip",
                     );
                     return;
                 }
@@ -919,7 +921,8 @@ impl Converter {
                 }
                 self.converted(
                     d,
-                    "virou http.geoip; use as variáveis $geoip_country_code, $geoip_city etc.",
+                    "converted to http.geoip; use the variables \
+                     $geoip_country_code, $geoip_city etc.",
                 );
             }
             "proxy_cache_use_stale"
@@ -948,7 +951,7 @@ impl Converter {
                     "port_in_redirect" => h.port_in_redirect = on,
                     _ => h.server_name_in_redirect = on,
                 }
-                self.converted(d, "virou uma opção global em http");
+                self.converted(d, "converted to a global option in http");
             }
             "log_format" => {
                 let args: Vec<&str> = d
@@ -960,7 +963,7 @@ impl Converter {
                     .collect();
                 if let Some(name) = d.arg(0) {
                     self.log_formats.insert(name.to_string(), args.concat());
-                    self.converted(d, "guardado para o access_log que usar este nome");
+                    self.converted(d, "kept for the access_log that uses this name");
                 }
             }
             "error_log" => self.convert_error_log(d),
@@ -970,7 +973,7 @@ impl Converter {
             | "ssl_session_ticket_key"
             | "ssl_early_data" => self.apply_tls_setting(d),
             "access_log" => match d.arg(0) {
-                Some("off") => self.converted(d, "sem log em arquivo"),
+                Some("off") => self.converted(d, "no log file"),
                 Some(path) if path.starts_with("syslog:") => {
                     let name = d.arg(1).unwrap_or("combined");
                     let format = self
@@ -980,7 +983,7 @@ impl Converter {
                         .unwrap_or_else(|| "combined".to_string());
                     self.config.logging.access.format = format;
                     self.config.logging.access.targets.push(syslog_target(path));
-                    self.converted(d, "virou logging.access.targets (syslog)");
+                    self.converted(d, "converted to logging.access.targets (syslog)");
                 }
                 Some(path) if !path.starts_with("syslog:") => {
                     let name = d.arg(1).unwrap_or("combined");
@@ -994,7 +997,7 @@ impl Converter {
                             d.line,
                             "access_log",
                             &d.source(),
-                            format!("log_format '{}' não foi definido antes", name),
+                            format!("log_format '{}' was not defined before", name),
                         );
                         return;
                     };
@@ -1002,26 +1005,26 @@ impl Converter {
                         path: path.to_string(),
                         format,
                     });
-                    self.converted(d, "virou http.access_log");
+                    self.converted(d, "converted to http.access_log");
                 }
                 _ => self.note_unsupported(d),
             },
             "server_tokens" => {
                 self.config.http.server_tokens = d.arg(0) != Some("off");
-                self.converted(d, "virou http.server_tokens");
+                self.converted(d, "converted to http.server_tokens");
             }
             "gzip" | "brotli" | "zstd" => {
                 self.config.http.compression.enabled = d.arg(0) == Some("on");
                 self.converted(
                     d,
-                    "compressão gzip/brotli/zstd do Ferrix, negociada por Accept-Encoding",
+                    "Ferrix's gzip/brotli/zstd compression, negotiated by Accept-Encoding",
                 );
             }
             "gzip_min_length" => {
                 if let Some(v) = d.arg(0).and_then(parse_size) {
                     self.config.http.compression.min_length = v;
                 }
-                self.converted(d, "virou http.compression.min_length");
+                self.converted(d, "converted to http.compression.min_length");
             }
             "gzip_comp_level" | "brotli_comp_level" => {
                 let level = d.arg(0).and_then(|v| v.parse::<u32>().ok()).unwrap_or(5);
@@ -1035,7 +1038,7 @@ impl Converter {
                     4..=6 => crate::config::CompressionLevel::Default,
                     _ => crate::config::CompressionLevel::Best,
                 };
-                self.converted(d, "virou http.compression.level");
+                self.converted(d, "converted to http.compression.level");
             }
             "gzip_types" | "brotli_types" => {
                 let types = &mut self.config.http.compression.types;
@@ -1049,11 +1052,14 @@ impl Converter {
                         types.push(t);
                     }
                 }
-                self.converted(d, "tipos adicionados a http.compression.types");
+                self.converted(d, "types added to http.compression.types");
             }
             "gzip_vary" | "gzip_proxied" | "gzip_static" | "gzip_disable" | "gzip_http_version"
             | "gzip_buffers" | "brotli_static" => {
-                self.converted(d, "o Ferrix já trata isso automaticamente ao comprimir");
+                self.converted(
+                    d,
+                    "Ferrix already handles this automatically when compressing",
+                );
             }
 
             "client_max_body_size" => {
@@ -1080,21 +1086,21 @@ impl Converter {
                 if let Some(v) = d.arg(0).and_then(|v| v.parse().ok()) {
                     self.config.http.keepalive_requests = v;
                 }
-                self.converted(d, "virou http.keepalive_requests");
+                self.converted(d, "converted to http.keepalive_requests");
             }
             "keepalive_time" => {
                 if let Some(v) = d.arg(0).and_then(parse_time_ms) {
                     self.config.http.keepalive_time_ms = v;
                 }
-                self.converted(d, "virou http.keepalive_time_ms");
+                self.converted(d, "converted to http.keepalive_time_ms");
             }
             "max_ranges" => {
                 self.config.http.max_ranges = d.arg(0).and_then(|v| v.parse().ok());
-                self.converted(d, "virou http.max_ranges");
+                self.converted(d, "converted to http.max_ranges");
             }
             "etag" => {
                 self.config.http.etag = d.arg(0) != Some("off");
-                self.converted(d, "virou http.etag");
+                self.converted(d, "converted to http.etag");
             }
             "if_modified_since" => {
                 use crate::config::IfModifiedSince;
@@ -1103,7 +1109,7 @@ impl Converter {
                     Some("before") => IfModifiedSince::Before,
                     _ => IfModifiedSince::Exact,
                 };
-                self.converted(d, "virou http.if_modified_since");
+                self.converted(d, "converted to http.if_modified_since");
             }
             "proxy_connect_timeout" => {
                 if let Some(v) = d.arg(0).and_then(parse_time_ms) {
@@ -1138,7 +1144,8 @@ impl Converter {
                                 "real_ip_header",
                                 &d.source(),
                                 format!(
-                                    "o Ferrix só entende X-Forwarded-For e X-Real-IP, não '{}'",
+                                    "Ferrix only understands X-Forwarded-For \
+                                     and X-Real-IP, not '{}'",
                                     other
                                 ),
                             );
@@ -1167,7 +1174,7 @@ impl Converter {
                 }
                 self.converted(
                     d,
-                    "virou http.cache_store em disco (todas as zonas dividem este diretório)",
+                    "converted to http.cache_store on disk (all zones share this directory)",
                 );
             }
 
@@ -1194,7 +1201,7 @@ impl Converter {
                 d.line,
                 "limit_req_zone",
                 &d.source(),
-                "não foi possível ler o nome da zona ou a taxa",
+                "could not read the zone name or the rate",
             ),
         }
 
@@ -1206,7 +1213,8 @@ impl Converter {
                     "limit_req_zone",
                     &d.source(),
                     format!(
-                        "a chave '{}' foi trocada pelo IP do cliente; o Ferrix não limita por variável arbitrária",
+                        "the key '{}' was replaced by the client IP; Ferrix \
+                         doesn't limit by an arbitrary variable",
                         key
                     ),
                 );
@@ -1230,7 +1238,7 @@ impl Converter {
                 d.line,
                 "upstream",
                 &d.source(),
-                "bloco sem nome",
+                "block without a name",
             );
             return;
         };
@@ -1265,7 +1273,7 @@ impl Converter {
                         item.line,
                         "hash",
                         &item.source(),
-                        "virou consistent_hash (anel ketama) sobre a mesma chave",
+                        "converted to consistent_hash (ketama ring) on the same key",
                     );
                 }
                 "sticky" if item.arg(0) == Some("cookie") => {
@@ -1281,7 +1289,7 @@ impl Converter {
                         }
                     }
                     sticky = Some(sc);
-                    self.converted(item, "virou upstream.sticky (cookie)");
+                    self.converted(item, "converted to upstream.sticky (cookie)");
                 }
                 "keepalive" => self.report.note(
                     NoteLevel::Converted,
@@ -1289,7 +1297,7 @@ impl Converter {
                     item.line,
                     "keepalive",
                     &item.source(),
-                    "o Ferrix reaproveita conexões com o backend automaticamente",
+                    "Ferrix reuses backend connections automatically",
                 ),
                 _ => self.note_unsupported(item),
             }
@@ -1301,7 +1309,7 @@ impl Converter {
                 d.line,
                 "upstream",
                 &d.source(),
-                format!("o pool '{}' não tem nenhum server utilizável", name),
+                format!("pool '{}' has no usable server", name),
             );
             return;
         }
@@ -1359,7 +1367,7 @@ impl Converter {
                     d.line,
                     "slow_start",
                     &d.source(),
-                    "recuperação gradual de um servidor não existe no Ferrix",
+                    "Ferrix has no gradual recovery of a server",
                 );
             } else if arg == "resolve" {
                 self.report.note(
@@ -1368,7 +1376,7 @@ impl Converter {
                     d.line,
                     "resolve",
                     &d.source(),
-                    "o Ferrix resolve o nome a cada conexão",
+                    "Ferrix resolves the name on each connection",
                 );
             }
         }
@@ -1453,20 +1461,20 @@ impl Converter {
                         }
                         _ => crate::config::ClientVerify::Off,
                     };
-                    self.converted(item, "virou tls.verify_client");
+                    self.converted(item, "converted to tls.verify_client");
                 }
                 "ssl_stapling_file" => ocsp_file = item.arg(0).map(String::from),
                 "ssl_password_file" => {
                     key_password_file = item.arg(0).map(String::from);
-                    self.converted(item, "virou tls.key_password_file");
+                    self.converted(item, "converted to tls.key_password_file");
                 }
                 "ssl_crl" => {
                     crl = item.arg(0).map(String::from);
-                    self.converted(item, "virou tls.crl");
+                    self.converted(item, "converted to tls.crl");
                 }
                 "ssl_reject_handshake" => {
                     reject_handshake = item.arg(0) == Some("on");
-                    self.converted(item, "virou tls.reject_handshake");
+                    self.converted(item, "converted to tls.reject_handshake");
                 }
                 "ssl_protocols"
                 | "ssl_ciphers"
@@ -1475,8 +1483,9 @@ impl Converter {
                 | "ssl_early_data" => self.apply_tls_setting(item),
                 "ssl_stapling" | "ssl_stapling_verify" => self.converted(
                     item,
-                    "o Ferrix grampeia a resposta OCSP de tls.ocsp_file (ssl_stapling_file); \
-                     não busca no responder sozinho",
+                    "Ferrix staples the OCSP response from tls.ocsp_file \
+                     (ssl_stapling_file); it doesn't fetch it from the \
+                     responder by itself",
                 ),
                 "ssl_client_certificate" | "ssl_trusted_certificate" => {
                     if item.name == "ssl_client_certificate" || client_ca.is_none() {
@@ -1503,7 +1512,7 @@ impl Converter {
                             set: vec![(k.to_string(), v.to_string())],
                             ..Default::default()
                         });
-                        self.converted(item, "virou um set no vhost");
+                        self.converted(item, "converted to a set in the vhost");
                     }
                 }
                 "proxy_cache_use_stale"
@@ -1573,8 +1582,9 @@ impl Converter {
                             item.line,
                             "http2",
                             &item.source(),
-                            "HTTP/2 já liga sozinho por ALPN sempre que TLS está configurado \
-                             neste vhost — não existe (nem precisa) uma flag separada",
+                            "HTTP/2 turns on by itself over ALPN whenever TLS \
+                             is configured in this vhost — there is no separate \
+                             flag (and none is needed)",
                         );
                     }
                 }
@@ -1584,14 +1594,14 @@ impl Converter {
                     item.line,
                     "index",
                     &item.source(),
-                    "o Ferrix serve index.html automaticamente em diretórios",
+                    "Ferrix serves index.html in directories automatically",
                 ),
                 "proxy_cache" => cache_zone = Some(item),
                 "proxy_cache_valid" => cache_valid.push(item),
                 "proxy_cache_bypass" => cache_bypass.push(item),
                 "gzip" | "brotli" => {
                     server_gzip = Some(item.arg(0) == Some("on"));
-                    self.converted(item, "compressão ligada nas rotas deste host");
+                    self.converted(item, "compression turned on for this host's routes");
                 }
                 "error_page" => error_pages.push(item),
                 _ => self.note_unsupported(item),
@@ -1601,7 +1611,7 @@ impl Converter {
         for item in error_pages {
             if let Some(rule) = parse_error_redirect(item) {
                 vhost.error_redirects.push(rule);
-                self.converted(item, "virou error_redirects (redirecionamento interno)");
+                self.converted(item, "converted to error_redirects (internal redirect)");
                 continue;
             }
             let Some(uri) = item.args.last().filter(|u| u.starts_with('/')) else {
@@ -1614,7 +1624,8 @@ impl Converter {
                     item.line,
                     "error_page",
                     &item.source(),
-                    "sem 'root' no server não dá para achar o arquivo; configure error_pages à mão",
+                    "without a 'root' in the server the file can't be found; \
+                     configure error_pages by hand",
                 );
                 continue;
             };
@@ -1628,7 +1639,7 @@ impl Converter {
                     vhost.error_pages.insert(code.clone(), path.clone());
                 }
             }
-            self.converted(item, "virou error_pages do host");
+            self.converted(item, "converted to the host's error_pages");
         }
 
         self.finalize_cache_scope(cache_zone, &cache_valid, &cache_bypass);
@@ -1644,7 +1655,7 @@ impl Converter {
             vhost.server_names.push("*".to_string());
         }
         vhost.name = format!(
-            "{} (porta {})",
+            "{} (port {})",
             vhost.server_names.join(", "),
             vhost.listen_port
         );
@@ -1669,7 +1680,8 @@ impl Converter {
                         d.line,
                         "listen ssl",
                         &d.source(),
-                        "TLS habilitado com o certificado encontrado — HTTP/2 já liga sozinho por ALPN",
+                        "TLS enabled with the certificate found — HTTP/2 turns \
+                         on by itself over ALPN",
                     );
                 }
             }
@@ -1685,7 +1697,8 @@ impl Converter {
                     "listen ssl",
                     &d.source(),
                     format!(
-                        "faltou '{}' — a porta foi migrada mas sem TLS o tráfego será HTTP",
+                        "'{}' is missing — the port was migrated, but without \
+                         TLS the traffic will be HTTP",
                         missing
                     ),
                 );
@@ -1719,7 +1732,8 @@ impl Converter {
                 {
                     self.converted(
                         item,
-                        "location interna: usada por auth_request/mirror, não vira rota pública",
+                        "internal location: used by auth_request/mirror, it \
+                         doesn't become a public route",
                     );
                     continue;
                 }
@@ -1795,7 +1809,8 @@ impl Converter {
                         d.line,
                         "listen proxy_protocol",
                         &d.source(),
-                        "virou http.proxy_protocol (vale para todas as portas HTTP do Ferrix)",
+                        "converted to http.proxy_protocol (applies to every \
+                         HTTP port of Ferrix)",
                     );
                 }
                 "quic" | "http3" => self.report.unsupported(
@@ -1803,14 +1818,15 @@ impl Converter {
                     d.line,
                     "listen quic",
                     &d.source(),
-                    "HTTP/3 não existe no Ferrix",
+                    "not converted: build Ferrix with `--features http3` and \
+                     add http3 to http.protocols",
                 ),
                 "udp" => self.report.unsupported(
                     &self.file,
                     d.line,
                     "listen udp",
                     &d.source(),
-                    "UDP não existe no Ferrix",
+                    "UDP is only available in streams",
                 ),
                 "http2" => self.report.note(
                     NoteLevel::Converted,
@@ -1818,8 +1834,8 @@ impl Converter {
                     d.line,
                     "listen http2",
                     &d.source(),
-                    "HTTP/2 já liga sozinho por ALPN sempre que TLS está configurado — não \
-                     precisa desta flag",
+                    "HTTP/2 turns on by itself over ALPN whenever TLS is \
+                     configured — this flag isn't needed",
                 ),
                 _ => {}
             }
@@ -1853,8 +1869,9 @@ impl Converter {
             if_directive.line,
             "if",
             &if_directive.source(),
-            "condição simplificada: este server já só responde por este host, então o \
-             redirect vira incondicional — o 'return 404' de reserva deixa de ser necessário",
+            "simplified condition: this server already answers only for this \
+             host, so the redirect becomes unconditional — the fallback 'return \
+             404' is no longer needed",
         );
         route.path_prefix = "/".to_string();
         route.match_type = RouteMatchType::PrefixLiteral;
@@ -1875,7 +1892,10 @@ impl Converter {
                     return self.note_unsupported(d);
                 }
                 tls.protocols = kept;
-                self.converted(d, "virou http.tls.protocols (só TLSv1.2 e TLSv1.3 existem)");
+                self.converted(
+                    d,
+                    "converted to http.tls.protocols (only TLSv1.2 and TLSv1.3 exist)",
+                );
             }
             "ssl_ciphers" => {
                 let mut kept: Vec<String> = Vec::new();
@@ -1889,23 +1909,30 @@ impl Converter {
                 if kept.is_empty() {
                     return self.converted(
                         d,
-                        "nenhuma cifra da lista existe no Ferrix; ficam as cifras padrão (AEAD modernas)",
+                        "no cipher in the list exists in Ferrix; the default \
+                         ciphers (modern AEAD) are kept",
                     );
                 }
                 tls.ciphers = kept;
-                self.converted(d, "virou http.tls.ciphers (só as cifras AEAD suportadas)");
+                self.converted(
+                    d,
+                    "converted to http.tls.ciphers (only the supported AEAD ciphers)",
+                );
             }
             "ssl_session_tickets" => {
                 tls.session_tickets = d.arg(0) != Some("off");
-                self.converted(d, "virou http.tls.session_tickets");
+                self.converted(d, "converted to http.tls.session_tickets");
             }
             "ssl_session_ticket_key" => {
                 tls.session_ticket_key = d.arg(0).map(String::from);
-                self.converted(d, "virou http.tls.session_ticket_key");
+                self.converted(d, "converted to http.tls.session_ticket_key");
             }
             _ => {
                 tls.early_data = d.arg(0) == Some("on");
-                self.converted(d, "virou http.tls.early_data (0-RTT só no HTTP/3)");
+                self.converted(
+                    d,
+                    "converted to http.tls.early_data (0-RTT over HTTP/3 only)",
+                );
             }
         }
     }
@@ -1923,7 +1950,7 @@ impl Converter {
         } else if dest.starts_with("memory:") {
             return self.converted(
                 d,
-                "o Ferrix já guarda eventos recentes em memória (/api/logs)",
+                "Ferrix already keeps recent events in memory (/api/logs)",
             );
         } else {
             crate::config::LogTarget::File {
@@ -1945,7 +1972,7 @@ impl Converter {
         if !targets.contains(&target) {
             targets.push(target);
         }
-        self.converted(d, "virou logging.error");
+        self.converted(d, "converted to logging.error");
     }
 
     fn apply_access_log(&mut self, d: &Directive, route: &mut RouteRule) {
@@ -1957,8 +1984,9 @@ impl Converter {
                 d.line,
                 "access_log",
                 &d.source(),
-                "esta rota não aparece mais no buffer de logs nem no stream ao vivo — as \
-                 métricas agregadas (RPS, contagem de status) continuam contando ela",
+                "this route no longer shows up in the log buffer or the live \
+                 stream — the aggregate metrics (RPS, status counts) still \
+                 count it",
             );
         } else {
             self.report.unsupported(
@@ -1966,7 +1994,8 @@ impl Converter {
                 d.line,
                 "access_log",
                 &d.source(),
-                "o Ferrix só grava em memória; um arquivo ou formato customizado não tem para onde ir",
+                "not converted here; set the log file and format in \
+                 http.access_log or logging.access",
             );
         }
     }
@@ -1989,7 +2018,8 @@ impl Converter {
                 "expires",
                 &d.source(),
                 format!(
-                    "não entendi o valor '{}' (entendo 'off', '-1', 'epoch' e durações como '7d')",
+                    "couldn't understand the value '{}' (known: 'off', '-1', \
+                     'epoch' and durations such as '7d')",
                     value
                 ),
             );
@@ -2007,7 +2037,7 @@ impl Converter {
                     d.line,
                     "expires",
                     &d.source(),
-                    "convertido para add_header Cache-Control",
+                    "converted to add_header Cache-Control",
                 );
             }
             Some(existing) => {
@@ -2022,9 +2052,10 @@ impl Converter {
                         "expires",
                         &d.source(),
                         format!(
-                            "esta rota já tem 'add_header Cache-Control: {}'; o expires foi \
-                             ignorado para não mandar dois Cache-Control (o nginx original \
-                             mandaria os dois, e o cliente escolhe qual obedecer)",
+                            "this route already has 'add_header Cache-Control: \
+                             {}'; expires was ignored so that two Cache-Control \
+                             headers aren't sent (the original nginx would send \
+                             both, and the client picks which one to obey)",
                             existing
                         ),
                     );
@@ -2039,7 +2070,8 @@ impl Converter {
                         d.line,
                         "expires",
                         &d.source(),
-                        "somado ao add_header Cache-Control já existente, que não tinha duração própria",
+                        "merged into the existing add_header Cache-Control, \
+                         which had no duration of its own",
                     );
                 }
             }
@@ -2067,8 +2099,9 @@ impl Converter {
                 item.line,
                 "add_header",
                 &item.source(),
-                "o Ferrix já expõe X-Cache-Status (HIT/MISS) sozinho em toda rota com \
-                 cache; este add_header não precisa ser repetido",
+                "Ferrix already sends X-Cache-Status (HIT/MISS) by itself on \
+                 every cached route; this add_header doesn't need to be \
+                 repeated",
             );
             return;
         }
@@ -2090,8 +2123,8 @@ impl Converter {
                     item.line,
                     "proxy_cache",
                     &item.source(),
-                    "cache em memória ligado a partir daqui — o Ferrix usa uma tabela única \
-                     compartilhada entre rotas, sem zona nem disco",
+                    "in-memory cache turned on from here — Ferrix uses a single \
+                     table shared by all routes, without zones or disk",
                 );
             }
         }
@@ -2114,7 +2147,7 @@ impl Converter {
                     "proxy_cache_valid",
                     &chosen.source(),
                     format!(
-                        "não entendi a duração; usando o padrão do Ferrix de {}s",
+                        "couldn't understand the duration; using Ferrix's default of {}s",
                         self.cache_valid_secs
                     ),
                 ),
@@ -2169,7 +2202,8 @@ impl Converter {
                     item.line,
                     "proxy_cache_valid",
                     &item.source(),
-                    "sem um 'proxy_cache' ativo (nem aqui, nem em http/server), não há cache para validar",
+                    "without an active 'proxy_cache' (here or in http/server), \
+                     there is no cache to validate",
                 );
             }
             for item in bypass_items {
@@ -2178,7 +2212,8 @@ impl Converter {
                     item.line,
                     "proxy_cache_bypass",
                     &item.source(),
-                    "sem um 'proxy_cache' ativo (nem aqui, nem em http/server), não há cache para pular",
+                    "without an active 'proxy_cache' (here or in http/server), \
+                     there is no cache to bypass",
                 );
             }
         }
@@ -2231,7 +2266,7 @@ impl Converter {
             | "proxy_cache_lock_age" => {}
             _ => return false,
         }
-        self.converted(d, "virou uma opção do cache da rota");
+        self.converted(d, "converted to an option of the route's cache");
         true
     }
 
@@ -2285,14 +2320,15 @@ impl Converter {
                                 url: url.clone(),
                                 ..Default::default()
                             });
-                            self.converted(item, "virou route.auth_request");
+                            self.converted(item, "converted to route.auth_request");
                         }
                         None => self.report.unsupported(
                             &self.file,
                             item.line,
                             "auth_request",
                             &item.source(),
-                            "a location de autenticação não tem um proxy_pass que o Ferrix consiga seguir",
+                            "the authentication location has no proxy_pass that \
+                             Ferrix can follow",
                         ),
                     },
                     None => self.note_unsupported(item),
@@ -2317,14 +2353,14 @@ impl Converter {
                                 .trim_end_matches('/')
                                 .to_string();
                             route.mirror.push(base);
-                            self.converted(item, "virou route.mirror");
+                            self.converted(item, "converted to route.mirror");
                         }
                         None => self.report.unsupported(
                             &self.file,
                             item.line,
                             "mirror",
                             &item.source(),
-                            "a location de espelho não tem um proxy_pass que o Ferrix consiga seguir",
+                            "the mirror location has no proxy_pass that Ferrix can follow",
                         ),
                     },
                 },
@@ -2343,16 +2379,20 @@ impl Converter {
                 | "proxy_cache_lock_timeout"
                 | "proxy_cache_revalidate"
                 | "proxy_cache_background_update"
-            | "proxy_cache_key"
-            | "proxy_cache_methods"
-            | "proxy_cache_min_uses"
-            | "proxy_no_cache"
-            | "proxy_cache_max_range_offset"
-            | "proxy_cache_convert_head"
-            | "proxy_cache_lock_age" => {}
+                | "proxy_cache_key"
+                | "proxy_cache_methods"
+                | "proxy_cache_min_uses"
+                | "proxy_no_cache"
+                | "proxy_cache_max_range_offset"
+                | "proxy_cache_convert_head"
+                | "proxy_cache_lock_age" => {}
                 "proxy_ssl_certificate" => upstream_tls.client_cert = item.arg(0).map(String::from),
-                "proxy_ssl_certificate_key" => upstream_tls.client_key = item.arg(0).map(String::from),
-                "proxy_ssl_trusted_certificate" => upstream_tls.trusted_ca = item.arg(0).map(String::from),
+                "proxy_ssl_certificate_key" => {
+                    upstream_tls.client_key = item.arg(0).map(String::from)
+                }
+                "proxy_ssl_trusted_certificate" => {
+                    upstream_tls.trusted_ca = item.arg(0).map(String::from)
+                }
                 "proxy_ssl_name" => upstream_tls.server_name = item.arg(0).map(String::from),
                 "proxy_ssl_crl" => upstream_tls.crl = item.arg(0).map(String::from),
                 "proxy_ssl_verify" => upstream_verify = Some(item.arg(0) == Some("on")),
@@ -2360,8 +2400,7 @@ impl Converter {
                 "internal" => route.internal = true,
                 "error_page" => match parse_error_redirect(item).or_else(|| {
                     let target = item.args.last()?;
-                    let codes: Vec<u16> =
-                        item.args.iter().filter_map(|a| a.parse().ok()).collect();
+                    let codes: Vec<u16> = item.args.iter().filter_map(|a| a.parse().ok()).collect();
                     (!codes.is_empty()).then(|| crate::config::ErrorRedirect {
                         codes,
                         target: target.clone(),
@@ -2371,14 +2410,20 @@ impl Converter {
                     Some(rule) => route.error_redirects.push(rule),
                     None => self.note_unsupported(item),
                 },
-                "proxy_hide_header" => route.proxy_hide_headers.extend(item.arg(0).map(String::from)),
-                "proxy_pass_header" => route.proxy_pass_headers.extend(item.arg(0).map(String::from)),
+                "proxy_hide_header" => route
+                    .proxy_hide_headers
+                    .extend(item.arg(0).map(String::from)),
+                "proxy_pass_header" => route
+                    .proxy_pass_headers
+                    .extend(item.arg(0).map(String::from)),
                 "proxy_method" => route.proxy_method = item.arg(0).map(String::from),
                 "proxy_set_body" => route.proxy_set_body = item.arg(0).map(String::from),
                 "proxy_pass_request_headers" => {
                     route.proxy_pass_request_headers = item.arg(0) != Some("off")
                 }
-                "proxy_pass_request_body" => route.proxy_pass_request_body = item.arg(0) != Some("off"),
+                "proxy_pass_request_body" => {
+                    route.proxy_pass_request_body = item.arg(0) != Some("off")
+                }
                 "proxy_ignore_headers" => {
                     self.cache_tuning.ignore_headers = item.args.clone();
                     if let Some(c) = route.cache.as_mut() {
@@ -2407,7 +2452,7 @@ impl Converter {
                     });
                     self.converted(
                         item,
-                        "virou route.limit_except (outros métodos recebem 403)",
+                        "converted to route.limit_except (other methods get 403)",
                     );
                 }
                 "proxy_redirect" => match (item.arg(0), item.arg(1)) {
@@ -2453,7 +2498,7 @@ impl Converter {
                     c.protocol = protocol;
                     c.pass = pass;
                     has_target = true;
-                    self.converted(item, "virou target_type: cgi");
+                    self.converted(item, "converted to target_type: cgi");
                 }
                 "fastcgi_param" | "scgi_param" | "uwsgi_param" => {
                     if let (Some(k), Some(v)) = (item.arg(0), item.arg(1)) {
@@ -2495,7 +2540,7 @@ impl Converter {
                     }
                     self.converted(
                         item,
-                        "virou route.image_filter (precisa da feature image-filter)",
+                        "converted to route.image_filter (needs the image-filter feature)",
                     );
                 }
                 "image_filter_jpeg_quality" => {
@@ -2525,20 +2570,16 @@ impl Converter {
                         _ => AutoindexFormat::Html,
                     };
                 }
-                "autoindex_exact_size" => {
-                    route.autoindex_exact_size = item.arg(0) != Some("off")
-                }
+                "autoindex_exact_size" => route.autoindex_exact_size = item.arg(0) != Some("off"),
                 "autoindex_localtime" => route.autoindex_localtime = item.arg(0) == Some("on"),
                 "disable_symlinks" => {
                     route.disable_symlinks = item.arg(0).is_some_and(|v| v != "off");
-                    self.converted(item, "virou disable_symlinks: true");
+                    self.converted(item, "converted to disable_symlinks: true");
                 }
                 "proxy_store" => match item.arg(0) {
                     Some("off") | None => {}
                     Some("on") => route.proxy_store = route.static_root.clone(),
-                    Some(path) if !path.contains('$') => {
-                        route.proxy_store = Some(path.to_string())
-                    }
+                    Some(path) if !path.contains('$') => route.proxy_store = Some(path.to_string()),
                     Some(_) => self.note_unsupported(item),
                 },
                 "auth_delay" => {
@@ -2559,8 +2600,10 @@ impl Converter {
                     }
                 }
                 "image_filter_sharpen" => {
-                    route.image_filter.get_or_insert_with(Default::default).sharpen =
-                        item.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    route
+                        .image_filter
+                        .get_or_insert_with(Default::default)
+                        .sharpen = item.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0);
                 }
                 "image_filter_transparency" => {
                     route
@@ -2583,7 +2626,8 @@ impl Converter {
                         route.userid = None;
                     }
                 }
-                "userid_name" | "userid_domain" | "userid_path" | "userid_expires" | "userid_flags" => {
+                "userid_name" | "userid_domain" | "userid_path" | "userid_expires"
+                | "userid_flags" => {
                     let u = route.userid.get_or_insert_with(Default::default);
                     let v = item.args.join(" ");
                     match item.name.as_str() {
@@ -2614,18 +2658,21 @@ impl Converter {
                     item.line,
                     "charset_map",
                     &item.source(),
-                    "o Ferrix usa as tabelas padrão do WHATWG (encoding_rs); mapas próprios não existem",
+                    "Ferrix uses the standard WHATWG tables (encoding_rs); \
+                     custom maps don't exist",
                 ),
                 "memcached_pass" => {
                     let m = route.memcached.get_or_insert_with(Default::default);
                     m.pass = item.arg(0).unwrap_or("").to_string();
                     route.target_type = RouteTargetType::Memcached;
                     has_target = true;
-                    self.converted(item, "virou target_type: memcached (miss = 404)");
+                    self.converted(item, "converted to target_type: memcached (miss = 404)");
                 }
                 "memcached_gzip_flag" => {
-                    route.memcached.get_or_insert_with(Default::default).gzip_flag =
-                        item.arg(0).and_then(|v| v.parse().ok());
+                    route
+                        .memcached
+                        .get_or_insert_with(Default::default)
+                        .gzip_flag = item.arg(0).and_then(|v| v.parse().ok());
                 }
                 "memcached_connect_timeout" | "memcached_read_timeout" => {
                     let v = item.arg(0).and_then(parse_time_ms);
@@ -2635,25 +2682,40 @@ impl Converter {
                         route.proxy_read_timeout_ms = v;
                     }
                 }
-                "memcached_buffer_size" | "memcached_send_timeout" | "memcached_bind" | "memcached_socket_keepalive" => {}
+                "memcached_buffer_size"
+                | "memcached_send_timeout"
+                | "memcached_bind"
+                | "memcached_socket_keepalive" => {}
                 "tunnel_pass" => {
                     route.tunnel.get_or_insert_with(Default::default).pass =
                         item.arg(0).map(String::from);
                     route.target_type = RouteTargetType::Return;
                     route.redirect_code = Some(405);
                     has_target = true;
-                    self.converted(item, "virou route.tunnel (CONNECT); outros métodos recebem 405");
+                    self.converted(
+                        item,
+                        "converted to route.tunnel (CONNECT); other methods get 405",
+                    );
                 }
-                "tunnel_connect_timeout" => route.proxy_connect_timeout_ms = item.arg(0).and_then(parse_time_ms),
+                "tunnel_connect_timeout" => {
+                    route.proxy_connect_timeout_ms = item.arg(0).and_then(parse_time_ms)
+                }
                 "tunnel_read_timeout" => {
-                    route.tunnel.get_or_insert_with(Default::default).idle_timeout_ms =
-                        item.arg(0).and_then(parse_time_ms)
+                    route
+                        .tunnel
+                        .get_or_insert_with(Default::default)
+                        .idle_timeout_ms = item.arg(0).and_then(parse_time_ms)
                 }
-                "tunnel_send_timeout" | "tunnel_buffer_size" | "tunnel_bind" | "tunnel_socket_keepalive"
-                | "tunnel_next_upstream" | "tunnel_next_upstream_tries" | "tunnel_next_upstream_timeout" => {}
+                "tunnel_send_timeout"
+                | "tunnel_buffer_size"
+                | "tunnel_bind"
+                | "tunnel_socket_keepalive"
+                | "tunnel_next_upstream"
+                | "tunnel_next_upstream_tries"
+                | "tunnel_next_upstream_timeout" => {}
                 "flv" => {
                     route.flv = true;
-                    self.converted(item, "virou route.flv");
+                    self.converted(item, "converted to route.flv");
                 }
                 "dav_methods" => {
                     let methods: Vec<String> = item
@@ -2692,7 +2754,7 @@ impl Converter {
                 }
                 "fastcgi_split_path_info" => self.converted(
                     item,
-                    "o Ferrix separa SCRIPT_NAME/PATH_INFO em .php/, .py/ e .cgi/",
+                    "Ferrix splits SCRIPT_NAME/PATH_INFO at .php/, .py/ and .cgi/",
                 ),
                 "grpc_pass" => {
                     let raw = item.arg(0).unwrap_or("");
@@ -2759,7 +2821,7 @@ impl Converter {
                         } else {
                             route.set.push((k.to_string(), v.to_string()));
                         }
-                        self.converted(item, "virou route.set");
+                        self.converted(item, "converted to route.set");
                     }
                 }
                 "secure_link" => {
@@ -2887,7 +2949,7 @@ impl Converter {
                         item.line,
                         &item.name,
                         &item.source(),
-                        "o Ferrix já usa HTTP/1.1 e repassa a resposta em streaming",
+                        "Ferrix already uses HTTP/1.1 and streams the response",
                     );
                 }
                 "access_log" => self.apply_access_log(item, &mut route),
@@ -2912,7 +2974,7 @@ impl Converter {
                 if upstream_tls != crate::config::UpstreamTlsConfig::default() {
                     up.tls = Some(upstream_tls);
                 }
-                self.converted(d, "proxy_ssl_* virou upstreams.<nome>.tls");
+                self.converted(d, "proxy_ssl_* converted to upstreams.<name>.tls");
             }
         }
 
@@ -2931,7 +2993,8 @@ impl Converter {
                     d.line,
                     "location",
                     &d.source(),
-                    "a location tem try_files mas nenhum root; defina o diretório no painel",
+                    "the location has try_files but no root; set the directory \
+                     in the dashboard",
                 );
                 return None;
             } else {
@@ -2940,7 +3003,8 @@ impl Converter {
                     d.line,
                     "location",
                     &d.source(),
-                    "a location não tem proxy_pass, root, alias nem return; nada para migrar",
+                    "the location has no proxy_pass, root, alias or return; \
+                     nothing to migrate",
                 );
                 return None;
             }
@@ -2971,7 +3035,7 @@ impl Converter {
         {
             route.target_type = RouteTargetType::ProxyUpstream;
             route.upstream_name = Some(var.to_string());
-            self.converted(d, "upstream escolhido em runtime pela variável");
+            self.converted(d, "upstream chosen at runtime by the variable");
             return true;
         }
         if raw.contains('$') {
@@ -2980,7 +3044,8 @@ impl Converter {
                 d.line,
                 "proxy_pass",
                 &d.source(),
-                "o destino é definido por variável em runtime; escolha o upstream no painel",
+                "the target is set by a variable at runtime; choose the \
+                 upstream in the dashboard",
             );
             return false;
         }
@@ -2994,7 +3059,7 @@ impl Converter {
                 d.line,
                 "proxy_pass",
                 &d.source(),
-                format!("esquema não suportado em '{}'; use http ou https", raw),
+                format!("unsupported scheme in '{}'; use http or https", raw),
             );
             return false;
         };
@@ -3010,7 +3075,8 @@ impl Converter {
                     "proxy_pass",
                     &d.source(),
                     format!(
-                        "o caminho '{}' do destino foi descartado; o Ferrix só troca o prefixo",
+                        "the path '{}' of the target was dropped; Ferrix only \
+                         replaces the prefix",
                         path
                     ),
                 );
@@ -3094,7 +3160,7 @@ impl Converter {
                     d.line,
                     "return",
                     &d.source(),
-                    "redirecionamento sem URL de destino",
+                    "redirect without a target URL",
                 );
                 return None;
             };
@@ -3105,7 +3171,8 @@ impl Converter {
                     "return",
                     &d.source(),
                     format!(
-                        "o destino usa a variável '{}', que o Ferrix não interpola num redirect",
+                        "the target uses the variable '{}', which Ferrix \
+                         doesn't expand in a redirect",
                         unknown
                     ),
                 );
@@ -3155,10 +3222,7 @@ impl Converter {
                 d.line,
                 "limit_req",
                 &d.source(),
-                format!(
-                    "a zona '{}' não foi declarada em nenhum limit_req_zone",
-                    zone
-                ),
+                format!("zone '{}' was not declared in any limit_req_zone", zone),
             );
             return None;
         };
@@ -3185,7 +3249,7 @@ impl Converter {
                 "limit_conn",
                 &d.source(),
                 format!(
-                    "a zona '{}' não foi declarada; o limite vale por IP de cliente",
+                    "zone '{}' was not declared; the limit applies per client IP",
                     zone
                 ),
             );
@@ -3223,7 +3287,10 @@ impl Converter {
                     d.line,
                     "proxy_next_upstream",
                     &d.source(),
-                    format!("a condição '{}' não existe no Ferrix e foi ignorada", other),
+                    format!(
+                        "the condition '{}' doesn't exist in Ferrix and was ignored",
+                        other
+                    ),
                 ),
             }
         }
@@ -3238,7 +3305,8 @@ impl Converter {
     fn placeholder_basic_auth(&mut self, d: &Directive, realm: Option<&str>) -> BasicAuthConfig {
         self.converted(
             d,
-            "virou basic_auth.user_file (bcrypt, apr1, SHA, SHA-crypt e texto puro; relido quando muda)",
+            "converted to basic_auth.user_file (bcrypt, apr1, SHA, SHA-crypt \
+             and plain text; read again when it changes)",
         );
         BasicAuthConfig {
             user_file: d.arg(0).map(String::from),
@@ -3314,11 +3382,11 @@ fn parse_cpu_affinity(args: &[String]) -> crate::config::CpuAffinity {
 
 fn safe_include_note(pattern: &str) -> Option<&'static str> {
     if pattern.ends_with("mime.types") {
-        Some("tipos MIME são detectados automaticamente pelo Ferrix")
+        Some("Ferrix detects MIME types automatically")
     } else if pattern.ends_with("options-ssl-nginx.conf") {
         Some(
-            "é o snippet de TLS do Certbot — o rustls já aplica protocolos e cifras seguros \
-             por padrão, sem precisar deste ajuste",
+            "this is Certbot's TLS snippet — rustls already applies safe \
+             protocols and ciphers by default, without this setting",
         )
     } else {
         None
@@ -3328,7 +3396,7 @@ fn safe_include_note(pattern: &str) -> Option<&'static str> {
 fn reason_for(name: &str) -> String {
     let reason = match name {
         n if n.starts_with("gzip") || n.starts_with("brotli") => {
-            "esta variação de compressão não tem equivalente; use http.compression"
+            "this compression variant has no equivalent; use http.compression"
         }
         "ssl_protocols"
         | "ssl_ciphers"
@@ -3338,9 +3406,9 @@ fn reason_for(name: &str) -> String {
         | "ssl_session_cache"
         | "ssl_session_timeout"
         | "ssl_session_tickets" => {
-            "o rustls (biblioteca de TLS do Ferrix) já escolhe protocolos, cifras e parâmetros \
-             seguros automaticamente; não existe — e não está planejado — ajuste manual \
-             disso: é uma limitação definitiva da biblioteca, não um item de fase futura"
+            "rustls (Ferrix's TLS library) already picks safe protocols, \
+             ciphers and parameters; what can be tuned by hand is in http.tls \
+             (protocols, ciphers, session tickets)"
         }
         n if n.starts_with("ssl_client_certificate")
             || n.starts_with("ssl_verify_client")
@@ -3349,43 +3417,45 @@ fn reason_for(name: &str) -> String {
             || n.starts_with("ssl_stapling")
             || n.starts_with("ssl_crl") =>
         {
-            "autenticação por certificado de cliente (mTLS) e OCSP stapling ainda não existem \
-             no Ferrix — diferente de ssl_ciphers/ssl_protocols, isto é um recurso que falta \
-             construir, não uma escolha definitiva"
+            "not converted here; client certificates, CRLs and OCSP stapling \
+             are set per virtual host in tls (verify_client, client_ca, crl, \
+             ocsp_file)"
         }
-        n if n.starts_with("ssl_") => "ajuste de TLS sem equivalente no Ferrix",
-        "http3" => "HTTP/3 não existe no Ferrix",
-        n if n.starts_with("otel_") => "tracing com OpenTelemetry não existe no Ferrix",
-        n if n.starts_with("js_") => "njs (JavaScript dentro do servidor) não existe no Ferrix",
-        n if n.starts_with("modsecurity") => "WAF não existe no Ferrix",
-        n if n.starts_with("open_file_cache") => {
-            "o Ferrix não mantém cache de descritores de arquivo"
+        n if n.starts_with("ssl_") => "TLS setting without an equivalent in Ferrix",
+        "http3" => {
+            "not converted: build Ferrix with `--features http3` and add http3 to http.protocols"
         }
+        n if n.starts_with("otel_") => "Ferrix has no OpenTelemetry tracing",
+        n if n.starts_with("js_") => "Ferrix has no njs (JavaScript inside the server)",
+        n if n.starts_with("modsecurity") => "Ferrix has no WAF",
+        n if n.starts_with("open_file_cache") => "Ferrix keeps no file descriptor cache",
 
         "include" => {
-            "não é seguido ao colar texto na tela; use 'ferrix import --from arquivo.conf' na \
-             máquina onde os arquivos estão, que resolve os includes automaticamente"
+            "not followed when pasting text on the screen; run 'ferrix import \
+             --from file.conf' on the machine that has the files, which \
+             resolves the includes automatically"
         }
-        "stub_status" => "use /api/metrics e o painel do Ferrix",
+        "stub_status" => "use /api/metrics and the Ferrix dashboard",
         "access_log" | "error_log" | "log_format" => {
-            "o Ferrix registra as requisições em memória; veja /api/logs e a tela Live Requests"
+            "Ferrix records requests in memory; see /api/logs and the Live Requests screen"
         }
-        "resolver" => "o Ferrix resolve nomes de backend a cada conexão",
-        "expires" => "use add_header Cache-Control para o mesmo efeito",
+        "resolver" => "Ferrix resolves backend names on each connection",
+        "expires" => "use add_header Cache-Control for the same effect",
         "sendfile" | "tcp_nopush" | "tcp_nodelay" | "send_timeout" => {
-            "detalhe de entrega que o Ferrix trata internamente"
+            "delivery detail that Ferrix handles internally"
         }
-        "default_type" => "o Ferrix detecta o tipo do arquivo automaticamente",
+        "default_type" => "Ferrix detects the file type automatically",
         "proxy_hide_header" | "proxy_ignore_headers" | "proxy_pass_request_body" => {
-            "manipulação fina de cabeçalhos do backend ainda não existe"
+            "not converted here; set proxy_hide_headers, proxy_pass_headers or \
+             proxy_pass_request_body on the route"
         }
         "limit_req_status" | "limit_conn_status" | "limit_req_log_level" => {
-            "o Ferrix responde 429; o código ainda não é configurável pela importação"
+            "Ferrix answers 429; the importer can't set another code yet"
         }
         "client_body_buffer_size" | "large_client_header_buffers" => {
-            "ajuste fino de buffer que o Ferrix administra sozinho"
+            "buffer tuning that Ferrix manages by itself"
         }
-        _ => "não há equivalente no Ferrix",
+        _ => "no equivalent in Ferrix",
     };
     reason.to_string()
 }
@@ -3546,8 +3616,14 @@ fn find_files_by_name(root: &Path, name: &std::ffi::OsStr, depth: usize) -> Vec<
     found
 }
 
+/// nginx paths such as `/etc/nginx/mime.types` have no drive letter, so Windows alone
+/// wouldn't call them absolute.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || Path::new(path).is_absolute()
+}
+
 fn resolve_include_paths(pattern: &str, base: &Path) -> Vec<PathBuf> {
-    let joined = if Path::new(pattern).is_absolute() {
+    let joined = if is_absolute(pattern) {
         PathBuf::from(pattern)
     } else {
         base.join(pattern)
@@ -4387,7 +4463,7 @@ mod tests {
             .report
             .files
             .iter()
-            .filter(|f| f.ends_with("snippets/proxy.conf"))
+            .filter(|f| f.replace('\\', "/").ends_with("snippets/proxy.conf"))
             .count();
         assert_eq!(
             snippet_occurrences, 1,
@@ -4416,7 +4492,7 @@ mod tests {
             .report
             .notes
             .iter()
-            .any(|n| n.directive == "include" && n.reason.contains("encontrado pelo nome")));
+            .any(|n| n.directive == "include" && n.reason.contains("found by name")));
     }
 
     #[test]

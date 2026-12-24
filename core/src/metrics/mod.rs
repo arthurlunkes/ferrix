@@ -1,8 +1,12 @@
 pub mod logger;
 
+use crate::fasthash::FastMap;
+use crate::http::UpstreamId;
+use axum::http::HeaderValue;
 use chrono::{DateTime, Utc};
 use logger::RequestLog;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,6 +40,52 @@ pub struct MetricsSnapshot {
     pub p99_latency_ms: f64,
 }
 
+const CODES: [&str; 5] = ["2xx", "3xx", "4xx", "5xx", "other"];
+
+fn bucket_index(secs: f64) -> usize {
+    BUCKETS
+        .iter()
+        .position(|b| secs <= *b)
+        .unwrap_or(BUCKETS.len())
+}
+
+/// Requests of one virtual host or upstream target.
+#[derive(Default, Clone)]
+struct Series {
+    codes: [u64; CODES.len()],
+    buckets: [u64; BUCKETS.len() + 1],
+    latency_sum_us: u64,
+}
+
+impl Series {
+    fn record(&mut self, status: u16, latency: Duration) {
+        let code = match status {
+            200..=599 => (status / 100 - 2) as usize,
+            _ => CODES.len() - 1,
+        };
+        self.codes[code] += 1;
+        self.buckets[bucket_index(latency.as_secs_f64())] += 1;
+        self.latency_sum_us += latency.as_micros() as u64;
+    }
+
+    fn add(&mut self, other: &Series) {
+        for (a, b) in self.codes.iter_mut().zip(other.codes) {
+            *a += b;
+        }
+        for (a, b) in self.buckets.iter_mut().zip(other.buckets) {
+            *a += b;
+        }
+        self.latency_sum_us += other.latency_sum_us;
+    }
+}
+
+/// Keys come from the configuration, never from the request, so clients can't grow them.
+#[derive(Default)]
+struct Labeled {
+    vhosts: FastMap<String, Series>,
+    upstreams: FastMap<String, FastMap<HeaderValue, Series>>,
+}
+
 #[repr(align(128))]
 struct Stripe {
     requests: AtomicU64,
@@ -50,6 +100,9 @@ struct Stripe {
 
     log_slots: OnceLock<Box<[Mutex<Option<RequestLog>>]>>,
     log_head: AtomicUsize,
+
+    /// Each worker locks its own stripe; only a `/metrics` scrape locks the others.
+    labeled: Mutex<Labeled>,
 }
 
 impl Stripe {
@@ -75,6 +128,7 @@ impl Stripe {
             latency_head: AtomicUsize::new(0),
             log_slots: OnceLock::new(),
             log_head: AtomicUsize::new(0),
+            labeled: Mutex::default(),
         }
     }
 }
@@ -154,6 +208,64 @@ impl MetricsCollector {
         self.stripe().bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// Counts the request under its virtual host (by `id`) and the target that answered it.
+    pub fn record_labels(
+        &self,
+        vhost: &str,
+        upstream: Option<&UpstreamId>,
+        status: u16,
+        latency: Duration,
+    ) {
+        let Ok(mut l) = self.stripe().labeled.lock() else {
+            return;
+        };
+        if !l.vhosts.contains_key(vhost) {
+            l.vhosts.insert(vhost.to_string(), Series::default());
+        }
+        if let Some(s) = l.vhosts.get_mut(vhost) {
+            s.record(status, latency);
+        }
+        let Some(u) = upstream else { return };
+        if !l.upstreams.contains_key(&u.pool) {
+            l.upstreams.insert(u.pool.clone(), FastMap::default());
+        }
+        if let Some(targets) = l.upstreams.get_mut(&u.pool) {
+            match targets.get_mut(&u.target) {
+                Some(s) => s.record(status, latency),
+                None => targets
+                    .entry(u.target.clone())
+                    .or_default()
+                    .record(status, latency),
+            }
+        }
+    }
+
+    /// The label sets (`vhost="..."`, `upstream="...",target="..."`) and their totals.
+    fn labeled(&self) -> [BTreeMap<String, Series>; 2] {
+        let mut vhosts: BTreeMap<String, Series> = BTreeMap::new();
+        let mut upstreams: BTreeMap<String, Series> = BTreeMap::new();
+        for stripe in self.stripes.iter() {
+            let Ok(l) = stripe.labeled.lock() else {
+                continue;
+            };
+            for (id, s) in &l.vhosts {
+                let labels = format!("vhost=\"{}\"", escape_label(id));
+                vhosts.entry(labels).or_default().add(s);
+            }
+            for (pool, targets) in &l.upstreams {
+                for (target, s) in targets {
+                    let labels = format!(
+                        "upstream=\"{}\",target=\"{}\"",
+                        escape_label(pool),
+                        escape_label(target.to_str().unwrap_or(""))
+                    );
+                    upstreams.entry(labels).or_default().add(s);
+                }
+            }
+        }
+        [vhosts, upstreams]
+    }
+
     pub fn record_request(&self, log: RequestLog, log_line: bool) {
         let s = self.stripe();
         s.requests.fetch_add(1, Ordering::Relaxed);
@@ -162,12 +274,7 @@ impl MetricsCollector {
             s.status[(log.status / 100 - 2) as usize].fetch_add(1, Ordering::Relaxed);
         }
 
-        let secs = log.latency_ms / 1000.0;
-        let bucket = BUCKETS
-            .iter()
-            .position(|b| secs <= *b)
-            .unwrap_or(BUCKETS.len());
-        s.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        s.buckets[bucket_index(log.latency_ms / 1000.0)].fetch_add(1, Ordering::Relaxed);
         s.latency_sum_us
             .fetch_add((log.latency_ms * 1000.0) as u64, Ordering::Relaxed);
 
@@ -363,6 +470,15 @@ impl MetricsCollector {
         let _ = writeln!(out, "# TYPE ferrix_uptime_seconds gauge");
         let _ = writeln!(out, "ferrix_uptime_seconds {}", snap.uptime_seconds);
 
+        let [by_vhost, by_upstream] = self.labeled();
+        write_series(&mut out, "ferrix_vhost", "per virtual host", &by_vhost);
+        write_series(
+            &mut out,
+            "ferrix_upstream",
+            "per upstream target",
+            &by_upstream,
+        );
+
         if !upstreams.is_empty() {
             let _ = writeln!(
                 out,
@@ -380,6 +496,43 @@ impl MetricsCollector {
             }
         }
         out
+    }
+}
+
+fn write_series(out: &mut String, prefix: &str, by: &str, series: &BTreeMap<String, Series>) {
+    if series.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "# HELP {prefix}_requests_total Requests {by}.");
+    let _ = writeln!(out, "# TYPE {prefix}_requests_total counter");
+    for (labels, s) in series {
+        for (code, n) in CODES.iter().zip(s.codes) {
+            let _ = writeln!(
+                out,
+                "{prefix}_requests_total{{{labels},code=\"{code}\"}} {n}"
+            );
+        }
+    }
+    let name = format!("{prefix}_request_duration_seconds");
+    let _ = writeln!(
+        out,
+        "# HELP {name} Time to produce the response head, {by}."
+    );
+    let _ = writeln!(out, "# TYPE {name} histogram");
+    for (labels, s) in series {
+        let mut total = 0;
+        for (le, n) in BUCKETS.iter().zip(s.buckets) {
+            total += n;
+            let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{le}\"}} {total}");
+        }
+        total += s.buckets[BUCKETS.len()];
+        let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {total}");
+        let _ = writeln!(
+            out,
+            "{name}_sum{{{labels}}} {}",
+            s.latency_sum_us as f64 / 1e6
+        );
+        let _ = writeln!(out, "{name}_count{{{labels}}} {total}");
     }
 }
 
@@ -482,6 +635,38 @@ mod tests {
         assert!(text.contains("ferrix_request_duration_seconds_bucket{le=\"0.01\"} 2"));
         assert!(text.contains("ferrix_request_duration_seconds_count 2"));
         assert!(text.contains("ferrix_upstream_up{upstream=\"api\",target=\"http://a:1\"} 1"));
+    }
+
+    #[test]
+    fn requests_are_also_counted_per_vhost_and_target() {
+        let m = MetricsCollector::new(0);
+        let api = UpstreamId {
+            pool: "api".into(),
+            target: HeaderValue::from_static("http://a:1"),
+        };
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let m = m.clone();
+                std::thread::spawn(move || {
+                    m.record_labels("shop", None, 404, Duration::from_millis(1));
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        m.record_labels("blog\"x", Some(&api), 200, Duration::from_secs(20));
+
+        let text = m.prometheus(&[]);
+        for line in [
+            "ferrix_vhost_requests_total{vhost=\"shop\",code=\"4xx\"} 4",
+            "ferrix_vhost_requests_total{vhost=\"blog\\\"x\",code=\"2xx\"} 1",
+            "ferrix_vhost_request_duration_seconds_count{vhost=\"shop\"} 4",
+            "ferrix_upstream_requests_total{upstream=\"api\",target=\"http://a:1\",code=\"2xx\"} 1",
+            "ferrix_upstream_request_duration_seconds_bucket{upstream=\"api\",target=\"http://a:1\",le=\"10\"} 0",
+            "ferrix_upstream_request_duration_seconds_bucket{upstream=\"api\",target=\"http://a:1\",le=\"+Inf\"} 1",
+            "ferrix_upstream_request_duration_seconds_sum{upstream=\"api\",target=\"http://a:1\"} 20",
+        ] {
+            assert!(text.lines().any(|l| l == line), "missing: {line}\n{text}");
+        }
     }
 
     #[test]

@@ -466,7 +466,7 @@ async fn cache_key_min_uses_no_cache_and_disk_store() {
     )
     .replacen(
         "http:\n",
-        &format!("http:\n  cache_store: {{ kind: disk, path: \"{}\" }}\n", dir.display()),
+        &format!("http:\n  cache_store: {{ kind: disk, path: '{}' }}\n", dir.display()),
         1,
     );
     let addr = ferrix(yaml).await;
@@ -505,4 +505,55 @@ fn walk(d: &std::path::Path) -> usize {
                 .sum()
         })
         .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn websocket_messages_go_both_ways() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    let (path_tx, path_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut path_tx = Some(path_tx);
+        #[allow(clippy::result_large_err)]
+        let note_path = |req: &tokio_tungstenite::tungstenite::handshake::server::Request, resp| {
+            let _ = path_tx.take().unwrap().send(req.uri().to_string());
+            Ok(resp)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(sock, note_path)
+            .await
+            .unwrap();
+        while let Some(Ok(m)) = ws.next().await {
+            if (m.is_text() || m.is_binary()) && ws.send(m).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let port = closed_port().await;
+    let yaml = site(
+        port,
+        &[format!("http://{up}")],
+        "        websocket_enabled: true\n",
+    );
+    let addr = ferrix(yaml).await;
+    let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/chat?room=1"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 101);
+    let large = vec![7u8; 200_000];
+    for m in [Message::text("hello"), Message::binary(large)] {
+        ws.send(m.clone()).await.unwrap();
+        let echo = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("no echo")
+            .unwrap()
+            .unwrap();
+        assert_eq!(echo, m);
+    }
+    ws.close(None).await.unwrap();
+    assert_eq!(path_rx.await.unwrap(), "/chat?room=1");
 }

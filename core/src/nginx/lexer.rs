@@ -20,7 +20,7 @@ pub struct LexError {
 
 impl std::fmt::Display for LexError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "linha {}: {}", self.line, self.message)
+        write!(f, "line {}: {}", self.line, self.message)
     }
 }
 
@@ -114,7 +114,7 @@ pub fn tokenize(input: &str) -> Result<Vec<SpannedToken>, LexError> {
                 if !closed {
                     return Err(LexError {
                         line: start_line,
-                        message: format!("aspa {} sem fechamento", quote),
+                        message: format!("unclosed quote {}", quote),
                     });
                 }
                 tokens.push(SpannedToken {

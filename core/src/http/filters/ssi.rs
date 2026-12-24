@@ -2,6 +2,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderValue, Response};
 use std::path::{Path, PathBuf};
 
+use crate::http::fs_path;
 use crate::http::vars::Ctx;
 
 const MAX_BODY: usize = 8 << 20;
@@ -32,9 +33,9 @@ fn params(s: &str) -> Vec<(String, String)> {
 
 fn resolve(root: &Path, dir: &str, p: &str) -> Option<PathBuf> {
     let joined = if p.starts_with('/') {
-        root.join(p.trim_start_matches('/'))
+        fs_path::join(root, p)?
     } else {
-        root.join(dir.trim_start_matches('/')).join(p)
+        fs_path::join(&fs_path::join(root, dir)?, p)?
     };
     let canon = joined.canonicalize().ok()?;
     canon

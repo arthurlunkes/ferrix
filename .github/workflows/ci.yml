@@ -55,6 +55,53 @@ jobs:
           cargo clippy --workspace --all-targets --no-default-features -- -D warnings
           cargo test --workspace --all-targets --no-default-features
 
+  platform-check:
+    name: Rust Core on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Generate test TLS certificates
+        shell: bash
+        run: core/tests/fixtures/tls/gerar.sh
+
+      - name: Run Clippy linter
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit & integration tests
+        run: cargo test --workspace --all-targets
+
+      - name: Start, reload and stop the background server
+        shell: bash
+        run: |
+          FERRIX="$PWD/target/debug/ferrix"
+          mkdir smoke && cd smoke
+          printf 'admin: { enabled: false }\nhttp: { listen: "127.0.0.1:18080" }\nvhosts:\n  - { id: v, name: v, server_names: ["*"], listen_port: 18080, routes: [{ id: r, path_prefix: /, target_type: return, redirect_code: 200, return_body: one }] }\n' > ferrix.yaml
+          "$FERRIX" start --config ferrix.yaml
+          "$FERRIX" status --config ferrix.yaml | grep "is running"
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:18080/ | grep one
+          sed -i.bak 's/one/two/' ferrix.yaml
+          "$FERRIX" reload --config ferrix.yaml
+          sleep 1
+          curl -fsS http://127.0.0.1:18080/ | grep two
+          "$FERRIX" stop --config ferrix.yaml
+          if curl -fsS --max-time 2 http://127.0.0.1:18080/; then exit 1; fi
+
   frontend-check:
     name: Frontend UI (Lint & Build)
     runs-on: ubuntu-latest

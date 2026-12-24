@@ -116,7 +116,7 @@ core/src/
 │   └── upstream/
 │       ├── mod.rs       client to upstreams (timeouts, retries on stale conns) (ngx_http_upstream.c)
 │       ├── h1.rs        HTTP/1.1 client with a per-thread connection pool      (upstream_keepalive)
-│       ├── balancer.rs  round robin, weighted, least_conn, ip_hash, random     (upstream_*_module)
+│       ├── balancer/    round robin, weighted, least_conn, ip_hash, random     (upstream_*_module)
 │       └── hash.rs      consistent hashing (ketama)                            (upstream_hash)
 ├── stream.rs            TCP/UDP proxy                                         (src/stream/)
 ├── health/              active health checks
@@ -129,4 +129,4 @@ core/src/
 **Adding an HTTP feature:** a new response filter goes in `http/filters/` and is called
 from `filters::run` in the right order; a new content handler gets its own file under
 `http/` and a `RouteTargetType`; a new balancing algorithm goes in
-`http/upstream/balancer.rs`.
+`http/upstream/balancer/`.

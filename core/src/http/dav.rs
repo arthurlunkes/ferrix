@@ -13,6 +13,9 @@ pub fn handles(cfg: &DavConfig, method: &Method) -> bool {
 
 fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode(url_path);
+    if !super::fs_path::is_safe(root, decoded.trim_start_matches('/')) {
+        return None;
+    }
     let mut out = root.to_path_buf();
     for c in Path::new(decoded.trim_start_matches('/')).components() {
         match c {

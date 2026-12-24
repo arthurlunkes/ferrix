@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Security
+- Windows and macOS: routes and their access rules ignore case, as the file system does, so `/PRIVATE` no longer escapes a rule for `/private`.
+- Windows: paths with `\`, trailing dots or spaces, `::$DATA`, short names, device names or network shares are refused before any file is opened.
 - The dashboard served from `admin.dashboard_dir` now requires the same authentication as `/api` and `/metrics`; unauthenticated requests receive `401`. In token mode, `/?token=<token>` sets a short-lived `HttpOnly` cookie so the dashboard assets load, and the token is removed from the address bar.
 - Every dashboard page carries `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options` and `Referrer-Policy`, in every authentication mode.
-
-## [0.3.0] - 2026-11-17
 
 ### Added
 - Request hardening like nginx: ambiguous requests (`Content-Length` + `Transfer-Encoding`, duplicate `Host`), unknown methods, underscores in header names and oversized header lines are refused; HTTP/0.9 works.
@@ -27,11 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration split in folders: `sites/`, `upstreams/`, `streams/` next to `ferrix.yaml` (`ferrix split-config`).
 - Exact compression levels (`gzip_level`, `brotli_level`, `zstd_level`).
 - Dashboard: workers and protocols, request validation, static files, Let's Encrypt account, logging, TLS, compression, connection limits; CORS and compression per route.
+- Prometheus: request counts and latency histograms per virtual host (`ferrix_vhost_*`) and per upstream target (`ferrix_upstream_*`).
+- Windows: `install.ps1 -InstallService` starts Ferrix with Windows, `-Uninstall` removes it.
 
 ### Changed
 - Proxied requests carry only the headers in `proxy_set_headers` and `Host` is the upstream name, like nginx; `http.proxy_forwarded_headers: true` restores the automatic `X-Forwarded-*` headers.
 - `if_modified_since` defaults to `exact` and keep-alive connections close after 1000 requests (`keepalive_requests`), like nginx.
 - `ferrix stop` waits up to 30 s (`shutdown_timeout_ms`) for requests in flight.
+- Messages of `ferrix -t` and of the nginx importer are in English.
 
 ### Fixed
 - FastCGI: nginx variables in imported `fastcgi_param` lines are expanded; read timeout applies between reads; a sent POST is not repeated on another target.
@@ -48,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prometheus endpoint (`/metrics` on the admin port).
 - `admin.enabled` to run without the control plane.
 - The nginx importer converts `gzip*`, `hash ... consistent`, `error_page` and `stream`.
+- Windows: `start`, `status`, `reload`, `restart` and `stop` work; `install.ps1` finds the built binary; `ferrix import` follows absolute `include` paths.
+- Starting on a port that is already in use fails with an error instead of running without serving it, or sharing the traffic with another Ferrix on Linux.
+- Packages declare the right license (Apache-2.0).
 
 ### Changed
 - **Metrics are now opt-in** (`metrics.enabled`, default `false`). When disabled the proxy does no per-request bookkeeping.

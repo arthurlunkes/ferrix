@@ -115,7 +115,12 @@ mod tests {
         );
         let mut up = (StatusCode::BAD_GATEWAY, "x").into_response();
         up.extensions_mut()
-            .insert(crate::http::UpstreamAddr(HeaderValue::from_static("u")));
+            .insert(crate::http::UpstreamAddr(std::sync::Arc::new(
+                crate::http::UpstreamId {
+                    pool: "p".into(),
+                    target: HeaderValue::from_static("u"),
+                },
+            )));
         assert_eq!(
             apply(up, true).headers()[header::CONTENT_TYPE],
             "text/plain; charset=utf-8"

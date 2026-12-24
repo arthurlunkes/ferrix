@@ -26,7 +26,7 @@ def main(version, sums_path):
     formula = f'''class Ferrix < Formula
   desc "High-performance web server and reverse proxy written in Rust, inspired by nginx"
   homepage "https://github.com/{REPO}"
-  license "MIT"
+  license "Apache-2.0"
 
   on_macos do
     on_arm do
@@ -92,7 +92,7 @@ end
         "version": version,
         "description": "High-performance web server and reverse proxy written in Rust, inspired by nginx",
         "homepage": f"https://github.com/{REPO}",
-        "license": "MIT",
+        "license": "Apache-2.0",
         "architecture": {"64bit": {"url": win[0], "hash": win[1], "extract_dir": folder}},
         "bin": "ferrix.exe",
         "checkver": "github",

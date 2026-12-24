@@ -298,9 +298,7 @@ where
                             if crate::event::clock::mono_ms().saturating_sub(this.last_activity_ms)
                                 >= this.dur.as_millis() as u64
                             {
-                                return Poll::Ready(Some(Err(
-                                    "tempo de leitura do upstream esgotado".into(),
-                                )));
+                                return Poll::Ready(Some(Err("upstream read timed out".into())));
                             }
                             this.sleep = None;
                         }

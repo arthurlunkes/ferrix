@@ -157,7 +157,7 @@ impl ProxyEngine {
             }
             if let Some(deadline) = attempt_deadline {
                 if crate::event::clock::now() >= deadline {
-                    last_error = Some("tempo de failover esgotado".to_string());
+                    last_error = Some("failover time exhausted".to_string());
                     break;
                 }
             }
@@ -194,7 +194,7 @@ impl ProxyEngine {
                             &target.url,
                             target.max_fails,
                         );
-                        last_error = Some(format!("upstream respondeu {}", status));
+                        last_error = Some(format!("upstream answered {}", status));
                         continue;
                     }
 
@@ -211,7 +211,7 @@ impl ProxyEngine {
                         .unwrap_or(0);
                     let mut resp = build_upstream_response(
                         upstream_res,
-                        compiled.target_header(upstream_name, target_index),
+                        compiled.target_addr(upstream_name, target_index),
                         route,
                     );
                     if route.proxy_intercept_errors && resp.status().as_u16() >= 400 {
@@ -288,11 +288,19 @@ pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap) {
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// Which target of which upstream answered; attached to the response.
 #[derive(Clone, Debug)]
-pub struct UpstreamAddr(pub HeaderValue);
+pub struct UpstreamAddr(pub Arc<UpstreamId>);
+
+#[derive(Debug)]
+pub struct UpstreamId {
+    pub pool: String,
+    pub target: HeaderValue,
+}
 
 pub fn upstream_addr(resp: &Response) -> Option<&HeaderValue> {
-    resp.extensions().get::<UpstreamAddr>().map(|u| &u.0)
+    resp.extensions().get::<UpstreamAddr>().map(|u| &u.0.target)
 }
 
 const HIDDEN_BY_DEFAULT: [&str; 7] = [
@@ -307,7 +315,7 @@ const HIDDEN_BY_DEFAULT: [&str; 7] = [
 
 pub(super) fn build_upstream_response(
     upstream_res: Response,
-    upstream_header: Option<&HeaderValue>,
+    upstream: Option<&UpstreamAddr>,
     route: &RouteRule,
 ) -> Response {
     let (mut parts, body) = upstream_res.into_parts();
@@ -325,8 +333,8 @@ pub(super) fn build_upstream_response(
     for name in &route.proxy_hide_headers {
         parts.headers.remove(name.as_str());
     }
-    if let Some(v) = upstream_header {
-        parts.extensions.insert(UpstreamAddr(v.clone()));
+    if let Some(u) = upstream {
+        parts.extensions.insert(u.clone());
     }
     Response::from_parts(parts, body)
 }
@@ -343,9 +351,7 @@ pub fn upstream_path(route: &RouteRule, path_and_query: &str) -> String {
                 .all(|b| b.is_ascii_alphanumeric() || URI_SAFE.contains(&b))
     };
     if route.strip_prefix && plain(path) {
-        let stripped = path
-            .strip_prefix(route.path_prefix.as_str())
-            .unwrap_or(path);
+        let stripped = super::fs_path::strip_route_prefix(path, &route.path_prefix);
         let mut out = String::with_capacity(path_and_query.len() + 1);
         if !stripped.starts_with('/') {
             out.push('/');
@@ -371,7 +377,7 @@ pub fn upstream_path(route: &RouteRule, path_and_query: &str) -> String {
             reencode_path(&merged)
         });
         let n = normalized.unwrap_or_else(|| path.to_string());
-        let stripped = n.strip_prefix(route.path_prefix.as_str()).unwrap_or(&n);
+        let stripped = super::fs_path::strip_route_prefix(&n, &route.path_prefix);
         if stripped.starts_with('/') {
             stripped.to_string()
         } else {

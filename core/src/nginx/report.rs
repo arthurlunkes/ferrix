@@ -110,11 +110,11 @@ impl MigrationReport {
 
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
-        out.push_str("# Relatório de migração — nginx para Ferrix\n\n");
+        out.push_str("# Migration report — nginx to Ferrix\n\n");
 
-        out.push_str("## Arquivos lidos\n\n");
+        out.push_str("## Files read\n\n");
         if self.files.is_empty() {
-            out.push_str("_nenhum_\n");
+            out.push_str("_none_\n");
         } else {
             for f in &self.files {
                 out.push_str(&format!("- `{}`\n", f));
@@ -122,15 +122,15 @@ impl MigrationReport {
         }
 
         out.push_str(&format!(
-            "\n## Resumo\n\n\
-             | O quê | Quantidade |\n\
+            "\n## Summary\n\n\
+             | What | Count |\n\
              |---|---|\n\
-             | Virtual hosts criados | {} |\n\
-             | Rotas criadas | {} |\n\
-             | Upstreams criados | {} |\n\
-             | Diretivas migradas com ressalva | {} |\n\
-             | Diretivas **não** migradas | {} |\n\
-             | Diretivas ignoradas por design (permanente, não é pendência) | {} |\n",
+             | Virtual hosts created | {} |\n\
+             | Routes created | {} |\n\
+             | Upstreams created | {} |\n\
+             | Directives migrated with caveats | {} |\n\
+             | Directives **not** migrated | {} |\n\
+             | Directives ignored by design (permanent, nothing to do) | {} |\n",
             self.vhosts_created,
             self.routes_created,
             self.upstreams_created,
@@ -142,7 +142,7 @@ impl MigrationReport {
         let unsupported = self.unsupported_directives();
         if !unsupported.is_empty() {
             out.push_str(&format!(
-                "\nDiretivas sem equivalente: {}\n",
+                "\nDirectives without an equivalent: {}\n",
                 unsupported
                     .iter()
                     .map(|d| format!("`{}`", d))
@@ -154,26 +154,26 @@ impl MigrationReport {
         for (level, title, intro) in [
             (
                 NoteLevel::Unsupported,
-                "Não migrado",
-                "Estas diretivas continuam valendo no nginx e **não** têm efeito no Ferrix. \
-                 Confira cada uma antes de trocar o servidor de lugar.",
+                "Not migrated",
+                "These directives still apply in nginx and have **no** effect \
+                 in Ferrix. Check each one before switching servers.",
             ),
             (
                 NoteLevel::Partial,
-                "Migrado com ressalva",
-                "Convertido, mas com alguma diferença de comportamento que vale conferir.",
+                "Migrated with caveats",
+                "Converted, but with some difference in behaviour worth checking.",
             ),
             (
                 NoteLevel::Ignored,
-                "Ignorado por design",
-                "Estas diretivas não têm efeito no Ferrix de propósito, não por falta de \
-                 tempo — geralmente porque o Ferrix já toma essa decisão sozinha, de forma \
-                 mais segura. Não é uma pendência.",
+                "Ignored by design",
+                "These directives have no effect in Ferrix on purpose, usually \
+                 because Ferrix already makes that decision by itself, in a \
+                 safer way. There is nothing to do.",
             ),
             (
                 NoteLevel::Converted,
-                "Notas de conversão",
-                "Decisões tomadas durante a conversão que é bom saber.",
+                "Conversion notes",
+                "Decisions made during the conversion that are good to know.",
             ),
         ] {
             let notes: Vec<&MigrationNote> =
@@ -184,7 +184,7 @@ impl MigrationReport {
 
             out.push_str(&format!("\n## {}\n\n{}\n\n", title, intro));
             out.push_str(
-                "| Arquivo | Linha | Diretiva | Original | Motivo |\n|---|---|---|---|---|\n",
+                "| File | Line | Directive | Original | Reason |\n|---|---|---|---|---|\n",
             );
             for n in notes {
                 out.push_str(&format!(
@@ -203,17 +203,17 @@ impl MigrationReport {
 
     pub fn to_text_summary(&self) -> String {
         let mut lines = vec![format!(
-            "{} virtual host(s), {} rota(s), {} upstream(s) criados",
+            "{} virtual host(s), {} route(s), {} upstream(s) created",
             self.vhosts_created, self.routes_created, self.upstreams_created
         )];
 
         let unsupported = self.count(NoteLevel::Unsupported);
         let partial = self.count(NoteLevel::Partial);
         if unsupported == 0 && partial == 0 {
-            lines.push("todas as diretivas encontradas foram migradas".to_string());
+            lines.push("every directive found was migrated".to_string());
         } else {
             lines.push(format!(
-                "{} diretiva(s) não migrada(s), {} com ressalva",
+                "{} directive(s) not migrated, {} with caveats",
                 unsupported, partial
             ));
             for name in self.unsupported_directives() {
@@ -296,8 +296,8 @@ mod tests {
         assert!(md.contains("proxy_cache"));
         assert!(md.contains("gzip"));
         assert!(md.contains("| 12 |"));
-        assert!(md.contains("Não migrado"));
-        assert!(md.contains("Migrado com ressalva"));
+        assert!(md.contains("Not migrated"));
+        assert!(md.contains("Migrated with caveats"));
     }
 
     #[test]
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn empty_report_says_everything_migrated() {
         let r = MigrationReport::default();
-        assert!(r.to_text_summary().contains("todas as diretivas"));
+        assert!(r.to_text_summary().contains("every directive"));
     }
 
     #[test]

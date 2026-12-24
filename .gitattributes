@@ -1,0 +1,5 @@
+# Shell scripts run on Linux and in Docker images even when checked out on Windows.
+*.sh text eol=lf
+PKGBUILD text eol=lf
+packaging/aur/* text eol=lf
+*.ps1 text eol=crlf
