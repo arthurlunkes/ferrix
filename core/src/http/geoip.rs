@@ -25,12 +25,12 @@ fn reader(path: &str) -> Option<Arc<Reader<Vec<u8>>>> {
     r
 }
 
-fn en<'a>(names: &Option<std::collections::BTreeMap<&'a str, &'a str>>) -> String {
-    names
-        .as_ref()
-        .and_then(|n| n.get("en").copied())
-        .unwrap_or("")
-        .to_string()
+fn text(v: Option<&str>) -> String {
+    v.unwrap_or("").to_string()
+}
+
+fn coordinate(v: Option<f64>) -> String {
+    v.map(|v| format!("{v:.4}")).unwrap_or_default()
 }
 
 pub fn variable(cfg: &GeoIpConfig, name: &str, ip: IpAddr) -> Option<String> {
@@ -38,9 +38,9 @@ pub fn variable(cfg: &GeoIpConfig, name: &str, ip: IpAddr) -> Option<String> {
     match field {
         "org" | "asn" => {
             let r = reader(cfg.asn_db.as_deref()?)?;
-            let asn: geoip2::Asn = r.lookup(ip).ok()?;
+            let asn: geoip2::Asn = r.lookup(ip).ok()?.decode().ok()??;
             Some(if field == "org" {
-                asn.autonomous_system_organization.unwrap_or("").to_string()
+                text(asn.autonomous_system_organization)
             } else {
                 asn.autonomous_system_number
                     .map(|n| n.to_string())
@@ -50,46 +50,26 @@ pub fn variable(cfg: &GeoIpConfig, name: &str, ip: IpAddr) -> Option<String> {
         "country_code" | "country_name" | "continent_code" => {
             let path = cfg.country_db.as_deref().or(cfg.city_db.as_deref())?;
             let r = reader(path)?;
-            let c: geoip2::Country = r.lookup(ip).ok()?;
-            Some(match field {
-                "country_code" => c.country.and_then(|c| c.iso_code).unwrap_or("").to_string(),
-                "country_name" => c.country.map(|c| en(&c.names)).unwrap_or_default(),
-                _ => c.continent.and_then(|c| c.code).unwrap_or("").to_string(),
-            })
+            let c: geoip2::Country = r.lookup(ip).ok()?.decode().ok()??;
+            Some(text(match field {
+                "country_code" => c.country.iso_code,
+                "country_name" => c.country.names.english,
+                _ => c.continent.code,
+            }))
         }
         _ => {
             let path = cfg.city_db.as_deref()?;
             let r = reader(path)?;
-            let c: geoip2::City = r.lookup(ip).ok()?;
+            let c: geoip2::City = r.lookup(ip).ok()?.decode().ok()??;
+            let region = c.subdivisions.first();
             Some(match field {
-                "city" => c.city.map(|c| en(&c.names)).unwrap_or_default(),
-                "city_country_code" => c.country.and_then(|c| c.iso_code).unwrap_or("").to_string(),
-                "region" => c
-                    .subdivisions
-                    .as_ref()
-                    .and_then(|s| s.first())
-                    .and_then(|s| s.iso_code)
-                    .unwrap_or("")
-                    .to_string(),
-                "region_name" => c
-                    .subdivisions
-                    .as_ref()
-                    .and_then(|s| s.first())
-                    .map(|s| en(&s.names))
-                    .unwrap_or_default(),
-                "postal_code" => c.postal.and_then(|p| p.code).unwrap_or("").to_string(),
-                "latitude" => c
-                    .location
-                    .as_ref()
-                    .and_then(|l| l.latitude)
-                    .map(|v| format!("{v:.4}"))
-                    .unwrap_or_default(),
-                "longitude" => c
-                    .location
-                    .as_ref()
-                    .and_then(|l| l.longitude)
-                    .map(|v| format!("{v:.4}"))
-                    .unwrap_or_default(),
+                "city" => text(c.city.names.english),
+                "city_country_code" => text(c.country.iso_code),
+                "region" => text(region.and_then(|s| s.iso_code)),
+                "region_name" => text(region.and_then(|s| s.names.english)),
+                "postal_code" => text(c.postal.code),
+                "latitude" => coordinate(c.location.latitude),
+                "longitude" => coordinate(c.location.longitude),
                 _ => return None,
             })
         }
